@@ -143,23 +143,30 @@ def _header(b: bytes):
 
 
 def shapes(b: bytes):
-    """(header, [shape]) where a shape is a dict: off, mat, bmp, w, h, bw, bh."""
+    """(header, [shape]). A shape record is 36 bytes:
+    u32 0, u32 end-of-record, u32 matrix, u32 bitmap, 3*u32, f32 w, f32 h;
+    a shape lists one or more of them after a u32 count. Each shape dict
+    has off, mat, bmp, w, h, bw, bh and grp (records listed together)."""
     h = _header(b)
     if h is None:
         return None, []
     bm = [struct.unpack_from('<4H', b, h['bmp'] + 12 * i)[2:4]
           for i in range(h['nbmp'])]
-    out, o = [], h['bmp'] + 12 * h['nbmp']
-    while o + 40 <= h['mat']:
-        a = struct.unpack_from('<5I', b, o)
-        if (a[0] == 1 and a[1] == 0 and a[2] == o + 40 and a[3] < h['nmat']
-                and a[4] < h['nbmp']):
-            w, hh = struct.unpack_from('<2f', b, o + 32)
-            bw, bh = bm[a[4]]
-            out.append(dict(off=o, mat=a[3], bmp=a[4], w=w, h=hh, bw=bw, bh=bh))
-            o += 40
-        else:
-            o += 4
+    out, o, grp, prev_end = [], h['bmp'] + 12 * h['nbmp'], 0, None
+    while o + 36 <= h['mat']:
+        a = struct.unpack_from('<4I', b, o)
+        if a[0] == 0 and a[1] == o + 36 and a[2] < h['nmat'] and a[3] < h['nbmp']:
+            w, hh = struct.unpack_from('<2f', b, o + 28)
+            if 0 < w <= 4096 and 0 < hh <= 4096:
+                if o != prev_end:
+                    grp += 1
+                bw, bh = bm[a[3]]
+                out.append(dict(off=o, mat=a[2], bmp=a[3], w=w, h=hh, bw=bw,
+                                bh=bh, grp=grp))
+                prev_end = o + 36
+                o += 36
+                continue
+        o += 4
     return h, out
 
 
@@ -172,30 +179,113 @@ def _mvals(b, h, i):
     return m[0], m[5], m[12], m[13], m[1], m[4]
 
 
-def _bg_kind(h, s, sx, sy, tx, ty):
-    """'fill' / 'image' for a layer that fills the stage width, else None."""
+STRIP_H = 300            # a stage this low is a band of the enso screen
+
+
+# the rainbow scene change: its blurred rainbow tiles are widened sideways
+# (the Don in front of them is not)
+RAINBOW = ('scene_change_rainbow', (256, 256))
+
+
+def _bg_kind(h, s, sx, sy, tx, ty, flat, name=''):
+    """How a layer that spans the stage width is widened: 'x' (only sideways:
+    a flat fill, or a bitmap whose every row is one colour), 'xy' (enlarged:
+    a background picture), or None (left alone)."""
     rw, rh = h['res']
+    if name.startswith(RAINBOW[0]):
+        return 'x' if (s['bw'], s['bh']) == RAINBOW[1] and sx == 1 else None
     if rw < 600:
         return None                     # a dancer or a mascot, not a screen
     W, H = s['w'] * sx, s['h'] * sy
-    if not (0.95 * rw <= W <= 1.1 * rw and H >= 0.9 * rh):
+    if not (0.95 * rw <= W <= 1.1 * rw) or abs(tx + W / 2) > 12:
         return None
-    if abs(tx + W / 2) > 12:
-        return None
-    return 'fill' if min(s['bw'], s['bh']) <= FILL_MAX else 'image'
+    if min(s['bw'], s['bh']) <= FILL_MAX or flat(s['bmp']):
+        return 'x'
+    if H >= 0.9 * rh or rh <= STRIP_H:
+        return 'xy'
+    return None
 
 
-def _plan(b: bytes, name: str, on: bool):
-    """{matrix index: new (sx, sy, tx, ty)} to widen (on) or undo (off)."""
+def _scaled(kind, sx, sy, tx, ty):
+    if kind == 'x':
+        return _f32(sx * K), sy, _f32(tx * K), ty
+    return _f32(sx * K), _f32(sy * K), _f32(tx * K), _f32(ty * K)
+
+
+# A scrolling band of tiles (the enso top background) is long enough for 16:9
+# but starts at the old left edge; it is moved left by half a tile. The 1/32
+# marks the move so it can be undone (no stock value has it).
+_ROW_MARK = 1 / 32
+
+
+def _rows(h, sh, b):
+    """{tile set: (width, [(matrix, tx)])} for bands of equal tiles side by side."""
+    rw, rh = h['res']
+    if rw < 600 or rh > STRIP_H:
+        return {}
+    by_grp = {}
+    for s in sh:
+        by_grp.setdefault(s['grp'], []).append(s)
+    # frames of one band list the same tiles: every group that uses a tile
+    # matrix must use exactly the same set
+    sets = {g: frozenset(s['mat'] for s in ss) for g, ss in by_grp.items()}
+    users = {}
+    for g, ms in sets.items():
+        for m in ms:
+            users.setdefault(m, set()).add(ms)
+    rows = {}
+    for g, ss in by_grp.items():
+        if len(ss) < 3 or len({(s['w'], s['h']) for s in ss}) != 1:
+            continue
+        w = ss[0]['w']
+        mats = [s['mat'] for s in ss]
+        if (w < 128 or len(set(mats)) != len(mats) or sets[g] in rows
+                or any(users[m] != {sets[g]} for m in mats)):
+            continue
+        v = sorted((_mvals(b, h, m), m) for m in mats)
+        if any(x[0][0] != 1 or x[0][1] != 1 or x[0][4] or x[0][5] for x in v):
+            continue
+        if len({x[0][3] for x in v}) != 1 or len(ss) * w < 2 * rw:
+            continue
+        txs = [x[0][2] for x in v]
+        if any(abs(txs[i + 1] - txs[i] - w) > 0.5 for i in range(len(txs) - 1)):
+            continue
+        rows[sets[g]] = (w, [(m, x[0][2]) for x, m in zip(v, [y[1] for y in v])])
+    return rows
+
+
+def _marked(x):
+    return (x * 32) % 2 == 1
+
+
+def _plan(b: bytes, name: str, on: bool, flat=None):
+    """{matrix index: new (sx, sy, tx, ty)} to widen (on) or undo (off).
+    `flat(bitmap)` says whether every row of that bitmap is one colour."""
+    flat = flat or (lambda i: False)
     h, sh = shapes(b)
     if h is None:
         return None, {}
+    plan = {}
+    rows = _rows(h, sh, b)
+    in_row = set()
+    for w, tiles in rows.values():
+        shift = -(w / 2) - _ROW_MARK
+        in_row.update(m for m, _ in tiles)
+        if on and not any(_marked(tx) for _, tx in tiles):
+            for m, tx in tiles:
+                sx, sy, _tx, ty, *_ = _mvals(b, h, m)
+                plan[m] = (sx, sy, _f32(tx + shift), ty)
+        elif not on and all(_marked(tx) for _, tx in tiles):
+            for m, tx in tiles:
+                sx, sy, _tx, ty, *_ = _mvals(b, h, m)
+                plan[m] = (sx, sy, _f32(tx - shift), ty)
     by_mat = {}
     for s in sh:
         by_mat.setdefault(s['mat'], []).append(s)
-    plan = {}
     lane = name.startswith('enso_lane')
     for mi, ss in by_mat.items():
+        if mi in in_row:
+            continue
         sx, sy, tx, ty, r1, r2 = _mvals(b, h, mi)
         if r1 or r2:
             continue                                   # rotated
@@ -206,27 +296,26 @@ def _plan(b: bytes, name: str, on: bool):
                 plan[mi] = (1.0, sy, tx, ty)
             continue
         if on:
-            kinds = {_bg_kind(h, s, sx, sy, tx, ty) for s in ss}
-            if kinds == {'fill'}:
-                plan[mi] = (_f32(sx * K), sy, _f32(tx * K), ty)
-            elif kinds == {'image'}:
-                plan[mi] = (_f32(sx * K), _f32(sy * K), _f32(tx * K), _f32(ty * K))
+            kinds = {_bg_kind(h, s, sx, sy, tx, ty, flat, name) for s in ss}
+            if len(kinds) == 1 and None not in kinds:
+                plan[mi] = _scaled(kinds.pop(), sx, sy, tx, ty)
         else:
             # undo only what `on` would have produced from the result
-            for kind in ('fill', 'image'):
+            for kind in ('x', 'xy'):
                 ux, utx = _undo(sx), _undo(tx)
-                uy, uty = (sy, ty) if kind == 'fill' else (_undo(sy), _undo(ty))
+                uy, uty = (sy, ty) if kind == 'x' else (_undo(sy), _undo(ty))
                 if None in (ux, uy, utx, uty):
                     continue
-                if {_bg_kind(h, s, ux, uy, utx, uty) for s in ss} == {kind}:
+                if ({_bg_kind(h, s, ux, uy, utx, uty, flat, name) for s in ss} == {kind}
+                        and _scaled(kind, ux, uy, utx, uty) == (sx, sy, tx, ty)):
                     plan[mi] = (ux, uy, utx, uty)
                     break
     return h, plan
 
 
-def widen_swg(b: bytes, name: str, on: bool = True) -> bytes:
+def widen_swg(b: bytes, name: str, on: bool = True, flat=None) -> bytes:
     """`b` widened for 16:9 (on) or put back (off); unchanged if nothing applies."""
-    h, plan = _plan(b, name, on)
+    h, plan = _plan(b, name, on, flat)
     if not plan:
         return b
     out = bytearray(b)
@@ -238,19 +327,49 @@ def widen_swg(b: bytes, name: str, on: bool = True) -> bytes:
     return bytes(out)
 
 
-def is_swg_widened(b: bytes, name: str) -> bool:
-    return bool(_plan(b, name, False)[1])
+def is_swg_widened(b: bytes, name: str, flat=None) -> bool:
+    return bool(_plan(b, name, False, flat)[1])
+
+
+def rows_flat(nut: bytes) -> bool:
+    """Whether every pixel row of a TIM2 picture is a single colour."""
+    from taiko2x6.graphics import tim2
+    try:
+        _w, _h, rgba = tim2.decode_tim2(nut)[0]
+    except Exception:
+        return False
+    return bool((rgba == rgba[:, :1, :]).all())
+
+
+def flat_lookup(read_nut):
+    """A `flat(bitmap)` for widen_swg: `read_nut(i)` gives bitmap i's TIM2
+    bytes (or None)."""
+    cache = {}
+
+    def flat(i):
+        if i not in cache:
+            data = read_nut(i)
+            cache[i] = bool(data) and rows_flat(data)
+        return cache[i]
+    return flat
 
 
 def widen_archive(archive, on: bool = True, log=print) -> int:
     """Stage every SWG of `archive` widened (or put back). Returns files changed."""
     n = 0
     for g in archive.layout.groups:
-        for e in archive.layout.files_for_group(g):
+        entries = archive.layout.files_for_group(g)
+        by_name = {e['name']: e for e in entries}
+        for e in entries:
             if not e['name'].endswith('.swg'):
                 continue
+            stem = e['name'][:-4]
+
+            def read_nut(i, g=g, stem=stem):
+                ne = by_name.get(f'{stem}_{i:05d}.nut')
+                return archive.read_file(g, ne) if ne else None
             data = archive.read_file(g, e)
-            new = widen_swg(data, e['name'], on)
+            new = widen_swg(data, e['name'], on, flat_lookup(read_nut))
             if new != data:
                 archive.stage_replace(g['index'], e['index'], new)
                 n += 1

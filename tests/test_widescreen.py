@@ -119,3 +119,59 @@ def test_widescreen_is_a_boot_switch():
     assert "widescreen" in T.BOOT_PATCHES
     on = T.set_boot_patches(_exe(), {"widescreen": True}, **QUIET)
     assert T.is_widescreen(on)
+
+
+def test_one_colour_rows_only_widened():
+    # a 640x40 title bar on a 480 stage: left alone unless its rows are flat
+    b, mo = _swg((640, 480), [(640, 40)], [(0, 0, 640, 40)], [(1, 1, -320, -20)])
+    assert WS.widen_swg(b, "x.swg") == b
+    flat = lambda i: True  # noqa: E731
+    w = WS.widen_swg(b, "x.swg", flat=flat)
+    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 1, -426.6667, -20), rel=1e-5)
+    assert WS.widen_swg(w, "x.swg", on=False, flat=flat) == b
+
+
+def test_band_picture_on_an_enso_strip_is_enlarged():
+    b, mo = _swg((640, 184), [(640, 120)], [(0, 0, 640, 120)], [(1, 1, -320, -60)])
+    w = WS.widen_swg(b, "dance_bg.swg")
+    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 4 / 3, -426.6667, -80), rel=1e-5)
+
+
+def test_scrolling_band_moves_left_half_a_tile():
+    bmp_off = 0x100
+    rec = 0x100 + 12 * 3
+    recs = bytearray()
+    for f in range(3):
+        recs += struct.pack("<I", 5)
+        for m in range(5):
+            o = rec + len(recs)
+            recs += struct.pack("<4I3I2f", 0, o + 36, m, f, 0, 0, 0, 256.0, 160.0)
+    mat_off = rec + len(recs)
+    b = bytearray(mat_off + 64 * 5)
+    b[:4] = b"SWG\0"
+    struct.pack_into("<HHII", b, 0x50, 640, 144, mat_off, 5)
+    struct.pack_into("<II", b, 0x64, bmp_off, 3)
+    for i in range(3):
+        struct.pack_into("<4H", b, bmp_off + 12 * i, i, 0, 256, 160)
+    b[rec:mat_off] = recs
+    for i in range(5):
+        v = [0.0] * 16
+        v[0] = v[5] = v[10] = v[15] = 1.0
+        v[12], v[13] = -108 + 256 * i, -6
+        struct.pack_into("<16f", b, mat_off + 64 * i, *v)
+    b = bytes(b)
+    w = WS.widen_swg(b, "enso_1p_bg_10.swg")
+    assert [_mat(w, mat_off, i)[2] for i in range(5)] == \
+        [-108 + 256 * i - 128.03125 for i in range(5)]
+    assert WS.widen_swg(w, "enso_1p_bg_10.swg") == w
+    assert WS.widen_swg(w, "enso_1p_bg_10.swg", on=False) == b
+
+
+def test_rainbow_tiles_widened_mascot_not():
+    b, mo = _swg((640, 480), [(256, 256), (296, 180)],
+                 [(0, 0, 256, 256), (1, 1, 296, 180)],
+                 [(1, 1, -128, -128), (1, 1, -148, -90)])
+    w = WS.widen_swg(b, "scene_change_rainbow.swg")
+    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 1, -170.6667, -128), rel=1e-5)
+    assert _mat(w, mo, 1) == _mat(b, mo, 1)
+    assert WS.widen_swg(w, "scene_change_rainbow.swg", on=False) == b
