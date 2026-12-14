@@ -941,6 +941,27 @@ def unpatch_folders(dec: bytes, log=print) -> bytes:
     return select_folders.unpatch(dec, DELTA, log)
 
 
+def is_widescreen(dec: bytes) -> bool:
+    from taiko2x6.exe import widescreen
+    return widescreen.is_on(dec, DELTA)
+
+
+def patch_widescreen(dec: bytes, log=print) -> bytes:
+    from taiko2x6.exe import widescreen
+    try:
+        return widescreen.patch(dec, DELTA, log)
+    except widescreen.WidescreenError as exc:
+        raise TaikoExeError(str(exc)) from None
+
+
+def unpatch_widescreen(dec: bytes, log=print) -> bytes:
+    from taiko2x6.exe import widescreen
+    try:
+        return widescreen.unpatch(dec, DELTA, log)
+    except widescreen.WidescreenError as exc:
+        raise TaikoExeError(str(exc)) from None
+
+
 # key -> (label, is_on, turn_on, turn_off)
 BOOT_PATCHES = {
     'skip_notice': ('Skip the boot Notice screen',
@@ -959,6 +980,8 @@ BOOT_PATCHES = {
     'show_played_songs': ('Keep songs already played this credit in the list',
                           is_played_shown, patch_show_played,
                           unpatch_show_played),
+    'widescreen': ('Widescreen 16:9 (set the emulator to 16:9)',
+                   is_widescreen, patch_widescreen, unpatch_widescreen),
 }
 
 
@@ -1008,6 +1031,13 @@ def set_hdd_boot(img: str | Path, wanted: dict, partition: str = PARTITION,
         write_to_hdd(img, new_enc, partition)
     md5 = hashlib.md5(new_enc).hexdigest()
     log(f'written and read back OK — md5 {md5}')
+    if 'widescreen' in wanted and is_widescreen(out) != is_widescreen(dec):
+        # the program alone leaves black sides; the layouts fill them
+        from taiko2x6.exe import widescreen
+        log('widescreen: ' + ('widening' if wanted['widescreen'] else 'restoring')
+            + ' the screen layouts in the archive (rewrites DATA.000)…')
+        widescreen.set_image_layouts(img, bool(wanted['widescreen']), partition,
+                                     log=log)
     return {'changed': True, 'state': boot_patch_state(out), 'md5': md5}
 
 
@@ -1291,6 +1321,11 @@ else:
             'category_folders': 'Song select shows only the category cards; '
                                 'don on a card opens that folder, both ka '
                                 'close it.',
+            'widescreen': 'Draws the game for a 16:9 screen without stretching: '
+                          'backgrounds and the note lane are widened, the rest '
+                          'stays centred. Set the emulator to 16:9 (PCSX2: '
+                          'aspect ratio 16:9). Also rewrites the archive, which '
+                          'takes a few minutes.',
         }
 
         def __init__(self, parent=None, default_img=''):
@@ -1362,7 +1397,9 @@ else:
                    'Keep songs already played: a song played earlier in the credit '
                    'stays in the list.\n'
                    'Category folders: song select shows only the category cards; '
-                   'don opens a folder, both ka close it.\n\n'
+                   'don opens a folder, both ka close it.\n'
+                   'Widescreen 16:9: the game is drawn for a 16:9 screen, nothing '
+                   'stretched; set the emulator to 16:9 as well.\n\n'
                    'Before Apply: close PCSX2, and use Back up taiko… once; '
                    'Restore… puts that copy back. An undo journal is also saved '
                    'before the image is changed.'),

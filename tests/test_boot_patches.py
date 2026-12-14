@@ -27,6 +27,12 @@ def _stock(monkeypatch):
     buf[SF.CAVE_VA - T.DELTA:SF.CAVE_VA - T.DELTA + SF.CAVE_LEN] = fcave
     monkeypatch.setattr(SF, "CAVE_STOCK_SHA1", hashlib.sha1(fcave).hexdigest())
     buf[T._COUNTER_STR - T.DELTA:T._COUNTER_STR - T.DELTA + 8] = b"counter\0"
+    from taiko2x6.exe import widescreen as WS
+    for va, (old, _new) in WS._CODE.items():
+        put(va, old)
+    struct.pack_into("<f", buf, WS._RIGHT_VA - T.DELTA, 640.0)
+    for va in WS._ASPECT_VAS:
+        put(va, 0x3FAAAAAA)
     cave = bytes(i % 251 for i in range(T._FREEZE_LEN))
     buf[T._FREEZE_VA - T.DELTA:T._FREEZE_VA - T.DELTA + T._FREEZE_LEN] = cave
     monkeypatch.setattr(T, "_FREEZE_STOCK_SHA1", hashlib.sha1(cave).hexdigest())
@@ -62,7 +68,8 @@ def test_all_on_then_some_off(monkeypatch):
                                        'freeze_select_timer': True,
                                        'disable_diff_timer': False,
                                        'category_folders': True,
-                                       'show_played_songs': True}
+                                       'show_played_songs': True,
+                                       'widescreen': True}
 
 
 def test_old_credits_patch_reads_off_and_is_undone(monkeypatch):
