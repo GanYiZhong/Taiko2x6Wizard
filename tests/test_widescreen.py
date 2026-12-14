@@ -358,3 +358,35 @@ def test_course_select_timer_disc_follows_the_timer():
     assert _mat(w, mo, 3) == pytest.approx((1, 1, 646, 2))
     assert WS.widen_swg(w, "course_select.swg") == w
     assert WS.widen_swg(w, "course_select.swg", False) == b
+
+
+def test_gradient_strip_dithered_after_it_is_carried_on():
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    sp = WS.Ext(480, 64, 64, 5, 80, 91, 0, True)
+    idx = (np.arange(64, dtype=np.uint8)[:, None] * 3 + 10).repeat(480, 1)   # a gradient
+    pal = np.zeros((256, 4), np.uint8)
+    pal[:, 1], pal[:, 3] = np.arange(256), 128
+    on = WS.extend_nut(_tim2(idx, tim2._unswizzle_clut256(pal).tobytes(), 5), sp, True)
+    lay = tim2.first_picture_layout(on)
+    assert (lay["image_type"], lay["width"]) == (4, 640)
+    a = tim2.decode_tim2(on)[0][2].astype(int)
+    # one dither over the whole width: every 8 columns have the same tone
+    means = a[:, :, 1].mean(0).reshape(-1, 8).mean(1)
+    assert means.max() - means.min() < 0.5
+    assert WS.extend_nut(on, sp, True) == on
+    assert WS.Ext(480, 1, 1, 4).dither is False
+
+
+def test_announce_sky_strip_widened_sideways_about_its_centre():
+    bmps = [(16, 16)] * 24 + [(16, 480)]
+    b, mo = _swg((640, 480), bmps, [(0, 24, 16, 480), (1, 0, 16, 16)],
+                 [(1, 1, -7.65, -240), (1, 1, -8, -8)])
+    name = "announce_new_song.swg"
+    w = WS.widen_swg(b, name, True)
+    sx, sy, tx, ty = _mat(w, mo, 0)[:4]
+    assert (sx, sy, ty) == (WS._f32(WS.K), 1.0, -240) and abs(tx + 7.65 * WS.K) < 1e-4
+    assert _mat(w, mo, 1)[:4] == (1, 1, -8, -8)          # the others stay
+    assert WS.widen_swg(w, name, True) == w
+    assert WS.widen_swg(w, name, False) == b
+    assert WS.widen_swg(b, "other.swg", True) == b

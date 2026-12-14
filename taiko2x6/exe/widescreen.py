@@ -257,6 +257,10 @@ def _rainbow_shapes(out: bytearray, on: bool) -> None:
 # Pictures that do not fill the screen but are enlarged like a background
 # (about their centre): the tutorial's dojo scene under the lane.
 ENLARGE = {'tutorial.swg': (61,)}
+# Fills made from a narrow strip that their placement stretches over the old
+# frame (the timeline's placements are not read here): only widened sideways,
+# about their centre. The new song announcement's navy sky (16 wide, x40).
+WIDEN = {'announce_new_song.swg': (24,)}
 # Layouts whose 544x120 lane is lengthened like the play screen's
 LANE_SWGS = ('enso_lane', 'tutorial.')
 
@@ -268,6 +272,8 @@ def _bg_kind(h, s, sx, sy, tx, ty, flat, name=''):
     rw, rh = h['res']
     if s['bmp'] in ENLARGE.get(name, ()):
         return 'xy' if (sx, sy) == (1.0, 1.0) else None
+    if s['bmp'] in WIDEN.get(name, ()):
+        return 'x' if (sx, sy) == (1.0, 1.0) else None
     if rw < 600:
         return None                     # a dancer or a mascot, not a screen
     W, H = s['w'] * sx, s['h'] * sy
@@ -468,12 +474,14 @@ _EXT_PAD = (EXTEND_W - 640) // 2
 class Ext(tuple):
     """One picture carried on sideways: stock width, stock height, height
     kept, stock TIM2 image type, columns added at each side, the period its
-    side columns repeat with (one, or left and right), and how many edge
-    columns (an outline) are replaced by that repeat too."""
+    side columns repeat with (one, or left and right), how many edge
+    columns (an outline) are replaced by that repeat too, and whether an
+    8-bit picture made 4-bit is dithered (for gradients)."""
     __slots__ = ()
 
-    def __new__(cls, w, h, kept_h, itype, pad=_EXT_PAD, period=3, inset=0):
-        return tuple.__new__(cls, (w, h, kept_h, itype, pad, period, inset))
+    def __new__(cls, w, h, kept_h, itype, pad=_EXT_PAD, period=3, inset=0,
+                dither=False):
+        return tuple.__new__(cls, (w, h, kept_h, itype, pad, period, inset, dither))
 
     w = property(lambda s: s[0])
     h = property(lambda s: s[1])
@@ -482,17 +490,23 @@ class Ext(tuple):
     pad = property(lambda s: s[4])
     period = property(lambda s: s[5])
     inset = property(lambda s: s[6])
+    dither = property(lambda s: s[7])
     wide = property(lambda s: s[0] + 2 * s[4])
 
 
 # The music ranking (attract) town is three 480-wide strips shown 4/3 as big:
 # 80 more columns at each side reach the 16:9 edges. Their 8-bit pictures
-# become 4-bit so the archive group does not grow.
+# become 4-bit so the archive group does not grow (the license screen's
+# dusk copy dithered, for its gradients).
 EXTEND = {'player_entry.swg': {1: Ext(640, 192, 152, 4), 3: Ext(640, 64, 64, 5)},
           'tutorial.swg': {64: Ext(640, 80, 80, 5)},        # the tutorial's title band
           'music_ranking.swg': {4: Ext(480, 192, 192, 4, 80, 3, 8),     # houses, wires
                                 6: Ext(480, 152, 152, 5, 80, 91, 4),    # barbed wire
-                                7: Ext(480, 272, 272, 5, 80, (40, 3), 6)}}  # grass, fence
+                                7: Ext(480, 272, 272, 5, 80, (40, 3), 6)},  # grass, fence
+          # the same town at dusk, with gradients: dithered
+          'attract_kenri.swg': {3: Ext(480, 192, 192, 5, 80, 3, 8, True),
+                                4: Ext(480, 152, 152, 5, 80, 91, 4, True),
+                                5: Ext(480, 272, 272, 5, 80, (40, 3), 6, True)}}
 
 
 _EXTENDED_NUTS = {f'{n[:-4]}_{bi:05d}.nut' for n, spec in EXTEND.items() for bi in spec}
@@ -562,10 +576,12 @@ def extend_nut(nut: bytes, keep: Ext, on: bool = True) -> bytes:
                     np.frombuffer(clut, np.uint8).reshape(-1, 4).copy())
                 idx = np.searchsorted(used, idx).astype(np.uint8)
                 clut = pal[used].tobytes()
-            else:
-                rgba = tim2.decode_tim2(nut)[0][2]
-                idx, pal = quantize.quantize_rgba(rgba, 16)
+            else:                                    # dithered where it is shown
+                rgba = tim2.decode_tim2(nut)[0][2][:sp.kept_h, _ext_cols(sp)]
+                idx, pal = quantize.quantize_rgba(rgba, 16, dither=sp.dither)
                 clut = quantize.to_ps2_alpha(pal).astype(np.uint8).tobytes()
+                clut += bytes(64 - len(clut))
+                return _tim_build(nut, idx, clut, 4)
             clut += bytes(64 - len(clut))
             itype = 4
         return _tim_build(nut, idx[:sp.kept_h, _ext_cols(sp)], clut, itype)
