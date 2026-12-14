@@ -460,12 +460,39 @@ def flat_lookup(read_nut):
 # The archive group cannot grow, so the floor keeps only the rows above the
 # bottom band (the rest are its plain colour) and the 8-bit band becomes
 # 4-bit (16 colours look the same: a dark band with one title).
-# {layout: {bitmap: (stock height, height kept, stock TIM2 image type)}};
-# stock width 640 (type 4 is 4-bit, 5 is 8-bit).
+# {layout: {bitmap: Ext(...)}} (TIM2 image type 4 is 4-bit, 5 is 8-bit).
 EXTEND_W = 896
 _EXT_PAD = (EXTEND_W - 640) // 2
-EXTEND = {'player_entry.swg': {1: (192, 152, 4), 3: (64, 64, 5)},
-          'tutorial.swg': {64: (80, 80, 5)}}           # the tutorial's title band
+
+
+class Ext(tuple):
+    """One picture carried on sideways: stock width, stock height, height
+    kept, stock TIM2 image type, columns added at each side, the period its
+    side columns repeat with (one, or left and right), and how many edge
+    columns (an outline) are replaced by that repeat too."""
+    __slots__ = ()
+
+    def __new__(cls, w, h, kept_h, itype, pad=_EXT_PAD, period=3, inset=0):
+        return tuple.__new__(cls, (w, h, kept_h, itype, pad, period, inset))
+
+    w = property(lambda s: s[0])
+    h = property(lambda s: s[1])
+    kept_h = property(lambda s: s[2])
+    itype = property(lambda s: s[3])
+    pad = property(lambda s: s[4])
+    period = property(lambda s: s[5])
+    inset = property(lambda s: s[6])
+    wide = property(lambda s: s[0] + 2 * s[4])
+
+
+# The music ranking (attract) town is three 480-wide strips shown 4/3 as big:
+# 80 more columns at each side reach the 16:9 edges. Their 8-bit pictures
+# become 4-bit so the archive group does not grow.
+EXTEND = {'player_entry.swg': {1: Ext(640, 192, 152, 4), 3: Ext(640, 64, 64, 5)},
+          'tutorial.swg': {64: Ext(640, 80, 80, 5)},        # the tutorial's title band
+          'music_ranking.swg': {4: Ext(480, 192, 192, 4, 80, 3, 8),     # houses, wires
+                                6: Ext(480, 152, 152, 5, 80, 91, 4),    # barbed wire
+                                7: Ext(480, 272, 272, 5, 80, (40, 3), 6)}}  # grass, fence
 
 
 _EXTENDED_NUTS = {f'{n[:-4]}_{bi:05d}.nut' for n, spec in EXTEND.items() for bi in spec}
@@ -506,18 +533,26 @@ def _tim_build(nut: bytes, idx, clut: bytes, image_type: int) -> bytes:
     return bytes(head) + px + clut + nut[lay['clut_start'] + lay['clut_size']:]
 
 
-def extend_nut(nut: bytes, keep: tuple, on: bool = True) -> bytes:
-    """A 640-wide indexed TIM2 carried on to EXTEND_W and cut to `keep` =
-    (stock height, height kept, stock image type) (on), or put back (off).
-    A 4-bit picture comes back exactly; an 8-bit one comes back 8-bit with
-    the 16 colours it was given."""
+def _ext_cols(sp: Ext) -> list:
+    """Source column of every column of the carried-on picture."""
+    w, i = sp.w, sp.inset
+    pl, pr = sp.period if isinstance(sp.period, tuple) else (sp.period,) * 2
+    lo, hi = i, w - i - pr                      # the first column of each repeat
+    return [lo + (x - lo) % pl if x < lo else hi + (x - hi) % pr if x >= w - i else x
+            for x in range(-sp.pad, w + sp.pad)]
+
+
+def extend_nut(nut: bytes, keep: Ext, on: bool = True) -> bytes:
+    """An indexed TIM2 carried on to `keep`.wide and cut to its kept height
+    (on), or put back (off). A 4-bit picture without an inset comes back
+    exactly; an 8-bit one comes back 8-bit with the 16 colours it was given."""
     import numpy as np
     from taiko2x6.graphics import quantize, tim2
-    stock_h, kept_h, stock_type = keep
+    sp = Ext(*keep)
     lay, idx, clut = _tim_indices(nut)
     w = lay['width']
     if on:
-        if w != 640:
+        if w != sp.w:
             return nut
         itype = lay['image_type']
         if itype != 4:                               # 8-bit: down to 16 colours
@@ -533,15 +568,13 @@ def extend_nut(nut: bytes, keep: tuple, on: bool = True) -> bytes:
                 clut = quantize.to_ps2_alpha(pal).astype(np.uint8).tobytes()
             clut += bytes(64 - len(clut))
             itype = 4
-        cols = ([(-k) % 3 for k in range(_EXT_PAD, 0, -1)] + list(range(w))
-                + [w - 3 + k % 3 for k in range(_EXT_PAD)])
-        return _tim_build(nut, idx[:kept_h, cols], clut, itype)
-    if w != EXTEND_W:
+        return _tim_build(nut, idx[:sp.kept_h, _ext_cols(sp)], clut, itype)
+    if w != sp.wide:
         return nut
-    idx = idx[:, _EXT_PAD:_EXT_PAD + 640]
-    if stock_h > idx.shape[0]:
-        idx = np.vstack([idx] + [idx[-1:]] * (stock_h - idx.shape[0]))
-    if stock_type == 5 and lay['image_type'] == 4:
+    idx = idx[:, sp.pad:sp.pad + sp.w]
+    if sp.h > idx.shape[0]:
+        idx = np.vstack([idx] + [idx[-1:]] * (sp.h - idx.shape[0]))
+    if sp.itype == 5 and lay['image_type'] == 4:
         pal = np.zeros((256, 4), np.uint8)
         pal[:len(clut) // 4] = np.frombuffer(clut, np.uint8).reshape(-1, 4)
         return _tim_build(nut, idx, tim2._unswizzle_clut256(pal).tobytes(), 5)
@@ -555,14 +588,15 @@ def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
     if not spec or h is None:
         return b
     out = bytearray(b)
-    for bi, (stock_h, kept_h, _t) in spec.items():
+    for bi, sp in spec.items():
+        sp = Ext(*sp)
         if bi >= h['nbmp']:
             continue
         bo = h['bmp'] + 12 * bi
         bw, bh = struct.unpack_from('<2H', b, bo + 4)
-        if (bw, bh) != ((640, stock_h) if on else (EXTEND_W, kept_h)):
+        if (bw, bh) != ((sp.w, sp.h) if on else (sp.wide, sp.kept_h)):
             continue
-        nw, nh = (EXTEND_W, kept_h) if on else (640, stock_h)
+        nw, nh = (sp.wide, sp.kept_h) if on else (sp.w, sp.h)
         struct.pack_into('<2H', out, bo + 4, nw, nh)
         mats = set()
         for s in sh:
@@ -572,7 +606,7 @@ def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
         for mi in mats:
             o = _mat_off(h, mi) + 48
             tx = struct.unpack_from('<f', out, o)[0]
-            struct.pack_into('<f', out, o, tx - _EXT_PAD if on else tx + _EXT_PAD)
+            struct.pack_into('<f', out, o, tx - sp.pad if on else tx + sp.pad)
     return bytes(out)
 
 

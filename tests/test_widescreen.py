@@ -314,6 +314,27 @@ def test_extended_shapes_widened_and_back():
     assert WS._extend_swg(b, "other.swg", True) == b
 
 
+def test_ranking_town_strip_repeats_inside_its_outline():
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    sp = WS.Ext(480, 152, 152, 4, 80, 91, 4)
+    idx = np.full((152, 480), 2, np.uint8)
+    idx[:, :4] = idx[:, -4:] = 1                      # an outline at both edges
+    idx[20:60, 4::91] = 3                             # a post every 91 columns
+    on = WS.extend_nut(_tim2(idx, bytes(range(64)), 4), sp, True)
+    lay = tim2.first_picture_layout(on)
+    assert (lay["width"], lay["height"]) == (640, 152)
+    _l, wide, _c = WS._tim_indices(on)
+    assert 1 not in wide                              # the outline is not repeated
+    assert (wide[:, 80 + 4:80 + 476] == idx[:, 4:476]).all()
+    assert all((wide[30, x] == 3) == (x % 91 == (80 + 4) % 91) for x in range(640))
+    assert WS.extend_nut(on, sp, True) == on
+    assert WS.extend_nut(WS.extend_nut(on, sp, False), sp, True) == on
+    cols = WS._ext_cols(WS.Ext(480, 272, 272, 5, 80, (40, 3), 6))
+    assert cols[0:80] == [6 + (x - 6) % 40 for x in range(-80, 0)]
+    assert cols[-80:] == [471 + (x - 471) % 3 for x in range(480, 560)]
+
+
 def test_tutorial_scene_enlarged_and_lane_lengthened():
     scene = WS.ENLARGE["tutorial.swg"][0]
     bitmaps = [(64, 64)] * scene + [(640, 184), (544, 120)]
