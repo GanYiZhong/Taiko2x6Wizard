@@ -43,6 +43,16 @@ _CODE = {  # va: (stock word, widescreen word)
     0x001405DC: (0x25CE6840, 0x25CE0004),  # addiu $t6,0x6840 -> addiu $t6,$t6,4
     0x001405EC: (0xAFA00010, 0xAFA30010),  # sw $zero,0x10($sp) -> sw $v1,0x10($sp)
     0x003A683C: (0x44200000, 0x44554000),  # its width 640.0  -> 853.0
+    # sub_21C6B8 / sub_21C7A8: the two full-screen quads drawn every frame
+    # (x 0.5 w 640: everything outside the 4:3 frame kept old pictures)
+    0x0021C708: (0x3C0D003A, 0x3C03C2D5),  # lui $t5,0x3A     -> lui  $v1,0xC2D5
+    0x0021C710: (0x25AD54CC, 0x25ED0004),  # addiu $t5,0x54CC -> addiu $t5,$t7,4
+    0x0021C734: (0xE7A20010, 0xAFA30010),  # swc1 $f2,0x10($sp) -> sw $v1,0x10($sp)
+    0x003A54C8: (0x44200000, 0x44554000),  # 640.0 -> 853.0
+    0x0021C7EC: (0x3C0D003A, 0x3C03C2D5),
+    0x0021C7F4: (0x25AD54DC, 0x25ED0004),
+    0x0021C818: (0xE7A20010, 0xAFA30010),
+    0x003A54D8: (0x44200000, 0x44554000),
 }
 _RIGHT_VA = 0x003A5420                      # 640.0, the projection's right edge
 _ASPECT_VAS = (0x003A63A4, 0x003A7D14, 0x003A640C)   # 3D aspect, 4/3
