@@ -100,7 +100,8 @@ def unpatch(dec: bytes, delta: int, log=print) -> bytes:
 #  the SWG layouts
 # --------------------------------------------------------------------------- #
 K = struct.unpack('<f', struct.pack('<f', 4 / 3))[0]   # background enlargement
-LANE_K = 1.2             # lane right end: 640 -> 748.8 (the new edge is 746.5)
+LANE_K = 1.37            # lane from x=6 (parts moved left) to past the 746.5 edge
+_OLD_LANE_K = (1.2,)     # what earlier builds used
 LANE_BITMAP = (544, 120)
 FILL_MAX = 16            # a bitmap this small, scaled up, is a flat fill
 
@@ -258,6 +259,16 @@ def _marked(x):
     return (x * 32) % 2 == 1
 
 
+# Parts moved by hand: ones that wait just outside the 4:3 edge and would show
+# in the wider view, and corner parts that go to the new corner.
+# {file: {matrix: (stock tx, move)}}; stock tx to within half a pixel.
+PARKED = {
+    'time_counter.swg': {72: (580.0, 106.0)},       # timer to the top right
+    'indicator_1P.swg': {28: (-122.0, -108.0)},     # 1P bar, top left
+    'indicator_2P.swg': {29: (122.0, 108.0)},
+}
+
+
 def _plan(b: bytes, name: str, on: bool, flat=None):
     """{matrix index: new (sx, sy, tx, ty)} to widen (on) or undo (off).
     `flat(bitmap)` says whether every row of that bitmap is one colour."""
@@ -279,20 +290,26 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
             for m, tx in tiles:
                 sx, sy, _tx, ty, *_ = _mvals(b, h, m)
                 plan[m] = (sx, sy, _f32(tx - shift), ty)
+    for mi, (stock, move) in PARKED.get(name, {}).items():
+        if mi < h['nmat']:
+            sx, sy, tx, ty, *_ = _mvals(b, h, mi)
+            if abs(tx - (stock if on else stock + move)) < 0.5:
+                plan[mi] = (sx, sy, _f32(tx + move if on else tx - move), ty)
     by_mat = {}
     for s in sh:
         by_mat.setdefault(s['mat'], []).append(s)
     lane = name.startswith('enso_lane')
     for mi, ss in by_mat.items():
-        if mi in in_row:
+        if mi in in_row or mi in plan:
             continue
         sx, sy, tx, ty, r1, r2 = _mvals(b, h, mi)
-        if r1 or r2:
-            continue                                   # rotated
+        if abs(r1) > 0.01 * abs(sx) or abs(r2) > 0.01 * abs(sy):
+            continue                                   # rotated (a hair is fine)
         if lane and all((s['bw'], s['bh']) == LANE_BITMAP for s in ss):
-            if on and sx == 1.0:
+            olds = {_f32(k) for k in _OLD_LANE_K}
+            if on and (sx == 1.0 or sx in olds):
                 plan[mi] = (_f32(LANE_K), sy, tx, ty)
-            elif not on and sx == _f32(LANE_K):
+            elif not on and (sx == _f32(LANE_K) or sx in olds):
                 plan[mi] = (1.0, sy, tx, ty)
             continue
         if on:
@@ -354,6 +371,92 @@ def flat_lookup(read_nut):
     return flat
 
 
+# --------------------------------------------------------------------------- #
+#  enso_parts.bin: where the enso (play) screen puts each part
+# --------------------------------------------------------------------------- #
+# 36-byte records from header[9], header[2] of them: u32 layer, u32 0,
+# u32 name (string offset), u32 SWG index, u32 flags, i32 x, i32 y,
+# f32 sx, f32 sy. SWG names are a u32 table at header[13] into the strings at
+# header[14]. Like the 16:9 arcade versions, the drum, lane and notes go to
+# the left edge, the soul gauge, score and song title to the right edge and
+# the dancers spread out.
+PARTS_NAME = 'enso_parts.bin'
+PARTS_LEFT = -96
+PARTS_RIGHT = 106
+_LEFT_PARTS = ('enso_lane', 'onp_', 'syousetsu', 'enso_number', 'enso_taiko_',
+               'enso_1p_taiko', 'enso_2p_taiko', 'enso_tab_', 'fullcombo',
+               '_fukidashi', 'renda_num', 'bachio', 'course_', 'don_0',
+               'katsu_0', 'm_don', 'm_katsu', 'don_geki', 'katsu_geki',
+               'm_don_geki', 'm_katsu_geki')
+_RIGHT_PARTS = ('gage_', 'enso_score', 'enso_kyokumei')
+_LANE_X = 104                       # the stock x of every enso_lane record
+
+
+def _parts(b: bytes):
+    h = struct.unpack_from('<15I', b, 0)
+    n, rec, names, strings = h[2], h[9], h[13], h[14]
+    if rec + 36 * n > names or names > strings or strings > len(b):
+        raise WidescreenError('enso_parts.bin: unexpected layout')
+
+    def text(o):
+        e = b.index(b'\0', strings + o)
+        return b[strings + o:e].decode('ascii', 'replace')
+    nnames = (strings - names) // 4
+    out = []
+    for k in range(n):
+        o = rec + 36 * k
+        nm, idx = struct.unpack_from('<2I', b, o + 8)
+        x, y = struct.unpack_from('<2i', b, o + 20)
+        swg = (text(struct.unpack_from('<I', b, names + 4 * idx)[0])
+               if idx < nnames else '')
+        out.append(dict(off=o, part=text(nm), swg=swg, x=x, y=y))
+    return out
+
+
+def _part_dx(p) -> int:
+    if p['part'].startswith('ODORIKYARA'):          # dancers: spread by 4/3
+        return round(320 + (p['x'] - 320) * 4 / 3) - p['x']
+    if '_imo' in p['swg']:
+        return 0                                     # full-screen animations
+    if p['swg'].startswith(_LEFT_PARTS):
+        return PARTS_LEFT
+    if p['swg'].startswith(_RIGHT_PARTS):
+        return PARTS_RIGHT
+    return 0
+
+
+def _parts_state(recs) -> bool:
+    lanes = {p['x'] for p in recs if p['swg'] == 'enso_lane'}
+    if lanes == {_LANE_X}:
+        return False
+    if lanes == {_LANE_X + PARTS_LEFT}:
+        return True
+    raise WidescreenError(f'enso_parts.bin: lane at {sorted(lanes)}, not stock')
+
+
+def _dancer_back(x: int) -> int:
+    return round(320 + (x - 320) * 3 / 4)
+
+
+def move_parts(b: bytes, on: bool = True) -> bytes:
+    """enso_parts.bin with the play-screen parts laid out for 16:9 (on), or
+    back where they were (off)."""
+    recs = _parts(b)
+    if _parts_state(recs) == on:
+        return b
+    out = bytearray(b)
+    for p in recs:
+        if on:
+            dx = _part_dx(p)
+        elif p['part'].startswith('ODORIKYARA'):
+            dx = _dancer_back(p['x']) - p['x']
+        else:
+            dx = -_part_dx(p)
+        if dx:
+            struct.pack_into('<i', out, p['off'] + 20, p['x'] + dx)
+    return bytes(out)
+
+
 def widen_archive(archive, on: bool = True, log=print) -> int:
     """Stage every SWG of `archive` widened (or put back). Returns files changed."""
     n = 0
@@ -361,6 +464,13 @@ def widen_archive(archive, on: bool = True, log=print) -> int:
         entries = archive.layout.files_for_group(g)
         by_name = {e['name']: e for e in entries}
         for e in entries:
+            if e['name'] == PARTS_NAME:
+                data = archive.read_file(g, e)
+                new = move_parts(data, on)
+                if new != data:
+                    archive.stage_replace(g['index'], e['index'], new)
+                    n += 1
+                continue
             if not e['name'].endswith('.swg'):
                 continue
             stem = e['name'][:-4]
@@ -399,7 +509,7 @@ def set_image_layouts(img, on: bool = True, partition: str | None = None,
                 return 0
             for g in arc.layout.groups:
                 for e in arc.layout.files_for_group(g):
-                    if e['name'].endswith('.swg'):
+                    if e['name'].endswith('.swg') or e['name'] == PARTS_NAME:
                         want[(g['name'], e['name'])] = arc.read_file(g, e)
             ol, od = td / 'list.bin', td / 'DATA.000'
             arc.save(ol, od, allow_relayout=True)

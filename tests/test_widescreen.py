@@ -104,7 +104,7 @@ def test_lane_lengthened_from_its_left_end():
                  [(1, 1, -272, -60), (1, 1, -84, -84)])
     w = WS.widen_swg(b, "enso_lane_hit.swg")
     sx, sy, tx, ty = _mat(w, mo, 0)
-    assert (sx, sy, tx, ty) == (pytest.approx(1.2), 1, -272, -60)
+    assert (sx, sy, tx, ty) == (pytest.approx(WS.LANE_K), 1, -272, -60)
     assert _mat(w, mo, 1) == _mat(b, mo, 1)
     assert WS.widen_swg(b, "other.swg") == b          # only the lane files
     assert WS.widen_swg(w, "enso_lane_hit.swg", on=False) == b
@@ -175,3 +175,64 @@ def test_rainbow_tiles_widened_mascot_not():
     assert _mat(w, mo, 0) == pytest.approx((4 / 3, 1, -170.6667, -128), rel=1e-5)
     assert _mat(w, mo, 1) == _mat(b, mo, 1)
     assert WS.widen_swg(w, "scene_change_rainbow.swg", on=False) == b
+
+
+def _parts_file(recs):
+    """A small enso_parts.bin: recs are (part, swg, x, y)."""
+    swgs = sorted({r[1] for r in recs})
+    strings = bytearray(b"\0")
+    off = {}
+    for t in [r[0] for r in recs] + swgs:
+        if t not in off:
+            off[t] = len(strings)
+            strings += t.encode() + b"\0"
+    rec = 64
+    names = rec + 36 * len(recs)
+    sb = names + 4 * len(swgs)
+    h = [0] * 15
+    h[2], h[9], h[13], h[14] = len(recs), rec, names, sb
+    b = bytearray(sb + len(strings))
+    struct.pack_into("<15I", b, 0, *h)
+    for k, (part, swg, x, y) in enumerate(recs):
+        struct.pack_into("<5I2i2f", b, rec + 36 * k, 8, 0, off[part],
+                         swgs.index(swg), 0, x, y, 1.0, 1.0)
+    for i, n in enumerate(swgs):
+        struct.pack_into("<I", b, names + 4 * i, off[n])
+    b[sb:] = strings
+    return bytes(b)
+
+
+def test_enso_parts_laid_out_like_the_wide_arcade_screens():
+    b = _parts_file([("1PRE_N", "enso_lane", 104, 109),
+                     ("1PONPUDON", "onp_don", 146, 154),
+                     ("KANTANGE_JI", "gage_don_e", 261, 8),
+                     ("ODORIKYARA01", "dance_x", 60, 436),
+                     ("IMODON01", "m_don_imo", 0, 0),
+                     ("DONHAIKEI01", "enso_1p_bg_01", 0, -14)])
+    on = WS.move_parts(b)
+    xs = [p["x"] for p in WS._parts(on)]
+    assert xs == [8, 50, 367, -27, 0, 0]
+    assert WS.move_parts(on) == on
+    assert WS.move_parts(on, on=False) == b
+
+
+def test_timer_goes_to_the_new_corner_and_back():
+    mats = [(1, 1, -40, -40)] + [(1, 1, 0, 0)] * 71 + [(1, 1, 580.05, 42)]
+    b, mo = _swg((640, 128), [(80, 80)], [(0, 0, 80, 80)], mats)
+    w = WS.widen_swg(b, "time_counter.swg")
+    assert _mat(w, mo, 72) == pytest.approx((1, 1, 686.05, 42))
+    assert WS.widen_swg(w, "time_counter.swg") == w
+    assert WS.widen_swg(w, "time_counter.swg", on=False) == b
+    assert WS.widen_swg(b, "other.swg") == b
+
+
+def test_fill_with_a_hair_of_skew_is_widened():
+    b, mo = _swg((640, 480), [(16, 16)], [(0, 0, 16, 16)],
+                 [(40.4475708, 30, -323.6, -238.5)])
+    b = bytearray(b)
+    struct.pack_into("<f", b, mo + 4, -0.19)           # m[1]
+    b = bytes(b)
+    w = WS.widen_swg(b, "player_entry.swg")
+    assert _mat(w, mo, 0)[0] == pytest.approx(40.4475708 * 4 / 3, rel=1e-6)
+    assert WS.widen_swg(w, "player_entry.swg", on=False) == b
+
