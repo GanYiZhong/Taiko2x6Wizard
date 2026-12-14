@@ -167,13 +167,19 @@ def test_scrolling_band_moves_left_half_a_tile():
     assert WS.widen_swg(w, "enso_1p_bg_10.swg", on=False) == b
 
 
-def test_rainbow_tiles_widened_mascot_not():
-    b, mo = _swg((640, 480), [(256, 256), (296, 180)],
-                 [(0, 0, 256, 256), (1, 1, 296, 180)],
-                 [(1, 1, -128, -128), (1, 1, -148, -90)])
+def test_rainbow_spread_and_its_tiles_widened_mascot_not():
+    b, mo = _swg((640, 480), [(176, 104), (256, 256), (296, 180)],
+                 [(0, 0, 176, 104), (1, 1, 256, 256), (2, 2, 296, 180)],
+                 [(2, 2, -172, -102), (1, 1, -128, -128), (1, 1, -148, -90),
+                  (1.5, 1.5, -188, 171)])                 # a timeline placement
     w = WS.widen_swg(b, "scene_change_rainbow.swg")
-    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 1, -170.6667, -128), rel=1e-5)
-    assert _mat(w, mo, 1) == _mat(b, mo, 1)
+    h, sh = WS.shapes(w)
+    assert {s["bmp"]: s["w"] for s in sh} == pytest.approx({0: 176 * 4 / 3, 1: 256, 2: 296})
+    assert _mat(w, mo, 0) == pytest.approx((2, 2, -229.3333, -102), rel=1e-5)
+    assert _mat(w, mo, 1) == _mat(b, mo, 1)             # Don is not stretched
+    assert _mat(w, mo, 2) == _mat(b, mo, 2)
+    assert _mat(w, mo, 3) == pytest.approx((1.5, 1.5, -250.6667, 171), rel=1e-5)
+    assert WS.widen_swg(w, "scene_change_rainbow.swg") == w
     assert WS.widen_swg(w, "scene_change_rainbow.swg", on=False) == b
 
 
@@ -306,3 +312,28 @@ def test_extended_shapes_widened_and_back():
     assert WS._extend_swg(w, "player_entry.swg", True) == w
     assert WS._extend_swg(w, "player_entry.swg", False) == b
     assert WS._extend_swg(b, "other.swg", True) == b
+
+
+def test_tutorial_scene_enlarged_and_lane_lengthened():
+    scene = WS.ENLARGE["tutorial.swg"][0]
+    bitmaps = [(64, 64)] * scene + [(640, 184), (544, 120)]
+    b, mo = _swg((640, 480), bitmaps,
+                 [(0, scene, 640, 184), (1, scene + 1, 544, 120), (2, 0, 64, 64)],
+                 [(1, 1, -320, -92), (1, 1, -272, -60), (1, 1, -32, -32)])
+    w = WS.widen_swg(b, "tutorial.swg")
+    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 4 / 3, -426.6667, -122.6667), rel=1e-5)
+    assert _mat(w, mo, 1) == pytest.approx((WS.LANE_K, 1, -272, -60))
+    assert _mat(w, mo, 2) == _mat(b, mo, 2)
+    assert WS.widen_swg(w, "tutorial.swg") == w
+    assert WS.widen_swg(w, "tutorial.swg", False) == b
+    assert WS.widen_swg(b, "tutorial.swg", False) == b
+    assert WS.widen_swg(b, "other.swg") == b                 # only that layout
+
+
+def test_course_select_timer_disc_follows_the_timer():
+    b, mo = _swg((640, 480), [(80, 80)] * 4, [(3, 3, 80, 80)],
+                 [(1, 1, 0, 0)] * 3 + [(1, 1, 540, 2)])
+    w = WS.widen_swg(b, "course_select.swg")
+    assert _mat(w, mo, 3) == pytest.approx((1, 1, 646, 2))
+    assert WS.widen_swg(w, "course_select.swg") == w
+    assert WS.widen_swg(w, "course_select.swg", False) == b

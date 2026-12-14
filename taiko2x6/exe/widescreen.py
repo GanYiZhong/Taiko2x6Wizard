@@ -38,6 +38,11 @@ _CODE = {  # va: (stock word, widescreen word)
     0x00103174: (0x460063C6, 0x448E6000),  # mov.s $f15,$f12  -> mtc1 $t6,$f12
     0x00103188: (0x3C0F003A, 0x44807800),  # lui $t7,0x3A     -> mtc1 $zero,$f15
     0x0010318C: (0x25EF5428, 0x25EF0004),  # addiu $t7,0x5428 -> addiu $t7,$t7,4
+    # sub_140590: the full-screen darkening quad, x 0 w 640 -> x LEFT w 853
+    0x001405D4: (0x3C0E003A, 0x3C03C2D5),  # lui $t6,0x3A     -> lui  $v1,0xC2D5
+    0x001405DC: (0x25CE6840, 0x25CE0004),  # addiu $t6,0x6840 -> addiu $t6,$t6,4
+    0x001405EC: (0xAFA00010, 0xAFA30010),  # sw $zero,0x10($sp) -> sw $v1,0x10($sp)
+    0x003A683C: (0x44200000, 0x44554000),  # its width 640.0  -> 853.0
 }
 _RIGHT_VA = 0x003A5420                      # 640.0, the projection's right edge
 _ASPECT_VAS = (0x003A63A4, 0x003A7D14, 0x003A640C)   # 3D aspect, 4/3
@@ -183,9 +188,67 @@ def _mvals(b, h, i):
 STRIP_H = 300            # a stage this low is a band of the enso screen
 
 
-# the rainbow scene change: its blurred rainbow tiles are widened sideways
-# (the Don in front of them is not)
-RAINBOW = ('scene_change_rainbow', (256, 256))
+# the rainbow scene changes: the whole animation is spread 4/3 sideways
+# about the centre (every placement in its timeline goes 4/3 as far out), and
+# its rainbow pieces (plain stripes with soft ends) are drawn 4/3 as wide;
+# the Don, Katsu, plants and panels only move, they are not stretched.
+# {rainbow bitmap size: its stock matrix scale}
+RAINBOW = 'scene_change_rainbow'
+RAINBOW_TILES = ((176, 104), (168, 424))
+
+
+def _rainbow_state(sh):
+    """(tile shapes, widened?) or (None, None) when it is neither state."""
+    tiles = [s for s in sh if (s['bw'], s['bh']) in RAINBOW_TILES]
+    if not tiles:
+        return None, None
+    if all(s['w'] == s['bw'] for s in tiles):
+        return tiles, False
+    if all(s['w'] == _f32(s['bw'] * K) for s in tiles):
+        return tiles, True
+    return None, None
+
+
+def _rainbow_plan(b, h, sh, on):
+    plan = {}
+    # earlier builds widened the 256x256 pictures (Don and the rest): undo
+    for s in sh:
+        sx, sy, tx, ty, *_ = _mvals(b, h, s['mat'])
+        if (s['bw'], s['bh']) == (256, 256) and sx == _f32(K) and _undo(tx) is not None:
+            plan[s['mat']] = (1.0, sy, _undo(tx), ty)
+    tiles, widened = _rainbow_state(sh)
+    if tiles is None or widened == on:
+        return plan
+    tile_mats = {s['mat'] for s in tiles}
+    if any(s['mat'] in tile_mats and s not in tiles for s in sh):
+        return plan                       # a tile matrix shared with a picture
+    shape_mats = {s['mat'] for s in sh}
+    for i in range(h['nmat']):
+        if i in shape_mats and i not in tile_mats:
+            continue                      # a picture's own offset: kept
+        sx, sy, tx, ty, *_ = _mvals(b, h, i)
+        ntx = _f32(tx * K) if on else _undo(tx)
+        if ntx is None:
+            raise WidescreenError(f'rainbow matrix {i} cannot be put back')
+        plan[i] = (sx, sy, ntx, ty)
+    return plan
+
+
+def _rainbow_shapes(out: bytearray, on: bool) -> None:
+    """The rainbow pieces' own width, 4/3 (on) or the bitmap's (off)."""
+    _h, sh = shapes(bytes(out))
+    tiles, widened = _rainbow_state(sh)
+    if tiles is None or widened == on:
+        return
+    for s in tiles:
+        struct.pack_into('<f', out, s['off'] + 28, _f32(s['bw'] * K) if on else s['bw'])
+
+
+# Pictures that do not fill the screen but are enlarged like a background
+# (about their centre): the tutorial's dojo scene under the lane.
+ENLARGE = {'tutorial.swg': (61,)}
+# Layouts whose 544x120 lane is lengthened like the play screen's
+LANE_SWGS = ('enso_lane', 'tutorial.')
 
 
 def _bg_kind(h, s, sx, sy, tx, ty, flat, name=''):
@@ -193,8 +256,8 @@ def _bg_kind(h, s, sx, sy, tx, ty, flat, name=''):
     a flat fill, or a bitmap whose every row is one colour), 'xy' (enlarged:
     a background picture), or None (left alone)."""
     rw, rh = h['res']
-    if name.startswith(RAINBOW[0]):
-        return 'x' if (s['bw'], s['bh']) == RAINBOW[1] and sx == 1 else None
+    if s['bmp'] in ENLARGE.get(name, ()):
+        return 'xy' if (sx, sy) == (1.0, 1.0) else None
     if rw < 600:
         return None                     # a dancer or a mascot, not a screen
     W, H = s['w'] * sx, s['h'] * sy
@@ -264,6 +327,7 @@ def _marked(x):
 # {file: {matrix: (stock tx, move)}}; stock tx to within half a pixel.
 PARKED = {
     'time_counter.swg': {72: (580.0, 106.0)},       # timer to the top right
+    'course_select.swg': {3: (540.0, 106.0)},      # the timer's dark disc there
     'indicator_1P.swg': {28: (-122.0, -108.0)},     # 1P bar, top left
     'indicator_2P.swg': {29: (122.0, 108.0)},
 }
@@ -276,6 +340,8 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
     h, sh = shapes(b)
     if h is None:
         return None, {}
+    if name.startswith(RAINBOW):
+        return h, _rainbow_plan(b, h, sh, on)
     plan = {}
     rows = _rows(h, sh, b)
     in_row = set()
@@ -298,7 +364,7 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
     by_mat = {}
     for s in sh:
         by_mat.setdefault(s['mat'], []).append(s)
-    lane = name.startswith('enso_lane')
+    lane = name.startswith(LANE_SWGS)
     for mi, ss in by_mat.items():
         if mi in in_row or mi in plan:
             continue
@@ -341,6 +407,8 @@ def widen_swg(b: bytes, name: str, on: bool = True, flat=None) -> bytes:
         struct.pack_into('<f', out, o, sx)
         struct.pack_into('<f', out, o + 20, sy)
         struct.pack_into('<2f', out, o + 48, tx, ty)
+    if name.startswith(RAINBOW):
+        _rainbow_shapes(out, on)
     return bytes(out)
 
 
@@ -386,7 +454,8 @@ def flat_lookup(read_nut):
 # stock width 640 (type 4 is 4-bit, 5 is 8-bit).
 EXTEND_W = 896
 _EXT_PAD = (EXTEND_W - 640) // 2
-EXTEND = {'player_entry.swg': {1: (192, 152, 4), 3: (64, 64, 5)}}
+EXTEND = {'player_entry.swg': {1: (192, 152, 4), 3: (64, 64, 5)},
+          'tutorial.swg': {64: (80, 80, 5)}}           # the tutorial's title band
 
 
 _EXTENDED_NUTS = {f'{n[:-4]}_{bi:05d}.nut' for n, spec in EXTEND.items() for bi in spec}
