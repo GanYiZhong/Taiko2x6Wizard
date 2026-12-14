@@ -236,3 +236,73 @@ def test_fill_with_a_hair_of_skew_is_widened():
     assert _mat(w, mo, 0)[0] == pytest.approx(40.4475708 * 4 / 3, rel=1e-6)
     assert WS.widen_swg(w, "player_entry.swg", on=False) == b
 
+
+
+def _tim2(idx, clut, itype):
+    """A one-picture TIM2 like the game's: 80-byte header, 32-bit CLUT."""
+    import numpy as np
+    h, w = idx.shape
+    flat = idx.astype(np.uint8).reshape(-1)
+    px = ((flat[1::2] << 4) | (flat[0::2] & 15)).astype(np.uint8).tobytes() \
+        if itype == 4 else flat.tobytes()
+    head = bytearray(96)
+    head[:8] = b"TIM2\x04\x00\x01\x00"
+    struct.pack_into("<IIIHH", head, 16, 80 + len(px) + len(clut), len(clut), len(px),
+                     80, len(clut) // 4)
+    head[16 + 0x11], head[16 + 0x12], head[16 + 0x13] = 1, 3, itype
+    struct.pack_into("<HH", head, 16 + 0x14, w, h)
+    return bytes(head) + px + clut
+
+
+def test_floor_carried_on_sideways_and_back_exactly():
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    idx = np.full((192, 640), 2, np.uint8)
+    idx[4, 1::3] = 1                                  # a dotted edge
+    idx[40:60, 100:200] = 3                           # drawing in the middle
+    clut = bytes(range(64))
+    nut = _tim2(idx, clut, 4)
+    keep = WS.EXTEND["player_entry.swg"][1]
+    on = WS.extend_nut(nut, keep, True)
+    lay = tim2.first_picture_layout(on)
+    assert (lay["width"], lay["height"]) == (WS.EXTEND_W, 152)
+    _l, wide, _c = WS._tim_indices(on)
+    assert (wide[:, WS._EXT_PAD:WS._EXT_PAD + 640] == idx[:152]).all()
+    row = wide[4]
+    assert all(row[i] == row[i + 3] for i in range(WS.EXTEND_W - 3))   # pattern kept
+    assert WS.extend_nut(on, keep, True) == on
+    assert WS.extend_nut(on, keep, False) == nut
+
+
+def test_8bit_band_becomes_4bit_and_comes_back_8bit():
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    idx = np.full((64, 640), 7, np.uint8)
+    idx[10:30, 20:300] = np.arange(280, dtype=np.uint8) % 5 + 9
+    pal = np.zeros((256, 4), np.uint8)
+    pal[:, 0], pal[:, 3] = np.arange(256), 128
+    nut = _tim2(idx, tim2._unswizzle_clut256(pal).tobytes(), 5)
+    keep = WS.EXTEND["player_entry.swg"][3]
+    on = WS.extend_nut(nut, keep, True)
+    lay = tim2.first_picture_layout(on)
+    assert (lay["image_type"], lay["width"], lay["clut_size"]) == (4, WS.EXTEND_W, 64)
+    a = tim2.decode_tim2(nut)[0][2]
+    assert (tim2.decode_tim2(on)[0][2][:, WS._EXT_PAD:WS._EXT_PAD + 640] == a).all()
+    off = WS.extend_nut(on, keep, False)
+    assert tim2.first_picture_layout(off)["image_type"] == 5
+    assert (tim2.decode_tim2(off)[0][2] == a).all()
+    assert WS.extend_nut(off, keep, True) == on
+
+
+def test_extended_shapes_widened_and_back():
+    b, mo = _swg((640, 480), [(16, 16), (640, 192), (16, 16), (640, 64)],
+                 [(0, 0, 16, 16), (1, 1, 640, 192), (3, 3, 640, 64)],
+                 [(1, 1, 0, 0), (1, 1, -320, 48), (1, 1, 0, 0), (1, 1, -319.65, -31.65)])
+    w = WS._extend_swg(b, "player_entry.swg", True)
+    h, sh = WS.shapes(w)
+    assert {(s["bmp"], s["w"], s["h"]) for s in sh if s["bmp"] in (1, 3)} == {
+        (1, WS.EXTEND_W, 152), (3, WS.EXTEND_W, 64)}
+    assert _mat(w, mo, 1)[2] == -448
+    assert WS._extend_swg(w, "player_entry.swg", True) == w
+    assert WS._extend_swg(w, "player_entry.swg", False) == b
+    assert WS._extend_swg(b, "other.swg", True) == b

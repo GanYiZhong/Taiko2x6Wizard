@@ -372,6 +372,132 @@ def flat_lookup(read_nut):
 
 
 # --------------------------------------------------------------------------- #
+#  pictures carried on sideways
+# --------------------------------------------------------------------------- #
+# The player entry screen is a floor picture and a title band as wide as the
+# old frame, plain colour at both sides but with drawing in the middle, so
+# neither can be enlarged or stretched. Their side columns are carried on to
+# EXTEND_W (the 16:9 frame is 853 wide), repeating every 3 columns so the
+# floor's dotted edge keeps its pattern, and their shapes are widened as much.
+# The archive group cannot grow, so the floor keeps only the rows above the
+# bottom band (the rest are its plain colour) and the 8-bit band becomes
+# 4-bit (16 colours look the same: a dark band with one title).
+# {layout: {bitmap: (stock height, height kept, stock TIM2 image type)}};
+# stock width 640 (type 4 is 4-bit, 5 is 8-bit).
+EXTEND_W = 896
+_EXT_PAD = (EXTEND_W - 640) // 2
+EXTEND = {'player_entry.swg': {1: (192, 152, 4), 3: (64, 64, 5)}}
+
+
+_EXTENDED_NUTS = {f'{n[:-4]}_{bi:05d}.nut' for n, spec in EXTEND.items() for bi in spec}
+
+
+def _tim_indices(nut: bytes):
+    """(layout, indices as h x w, CLUT bytes) of an indexed TIM2."""
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    lay = tim2.first_picture_layout(nut)
+    w, h = lay['width'], lay['height']
+    raw = np.frombuffer(nut, np.uint8, lay['image_size'], lay['img_start'])
+    if lay['image_type'] == 4:
+        idx = np.empty(w * h, np.uint8)
+        idx[0::2], idx[1::2] = raw & 15, raw >> 4
+    else:
+        idx = raw.copy()
+    clut = nut[lay['clut_start']:lay['clut_start'] + lay['clut_size']]
+    return lay, idx.reshape(h, w), clut
+
+
+def _tim_build(nut: bytes, idx, clut: bytes, image_type: int) -> bytes:
+    """`nut` with its picture replaced (header sizes, colours, type, w, h)."""
+    import numpy as np
+    from taiko2x6.graphics import tim2
+    lay = tim2.first_picture_layout(nut)
+    h, w = idx.shape
+    flat = np.ascontiguousarray(idx, np.uint8).reshape(-1)
+    px = ((flat[1::2] << 4) | (flat[0::2] & 15)).astype(np.uint8).tobytes() \
+        if image_type == 4 else flat.tobytes()
+    base = lay['base']
+    head = bytearray(nut[:lay['img_start']])
+    hs = struct.unpack_from('<H', head, base + 12)[0]
+    struct.pack_into('<III', head, base, hs + len(px) + len(clut), len(clut), len(px))
+    struct.pack_into('<H', head, base + 14, len(clut) // 4)        # 32-bit CLUT
+    head[base + 0x13] = image_type
+    struct.pack_into('<HH', head, base + 0x14, w, h)
+    return bytes(head) + px + clut + nut[lay['clut_start'] + lay['clut_size']:]
+
+
+def extend_nut(nut: bytes, keep: tuple, on: bool = True) -> bytes:
+    """A 640-wide indexed TIM2 carried on to EXTEND_W and cut to `keep` =
+    (stock height, height kept, stock image type) (on), or put back (off).
+    A 4-bit picture comes back exactly; an 8-bit one comes back 8-bit with
+    the 16 colours it was given."""
+    import numpy as np
+    from taiko2x6.graphics import quantize, tim2
+    stock_h, kept_h, stock_type = keep
+    lay, idx, clut = _tim_indices(nut)
+    w = lay['width']
+    if on:
+        if w != 640:
+            return nut
+        itype = lay['image_type']
+        if itype != 4:                               # 8-bit: down to 16 colours
+            used = np.unique(idx)
+            if len(used) <= 16:                      # already (put back): keep them
+                pal = tim2._unswizzle_clut256(
+                    np.frombuffer(clut, np.uint8).reshape(-1, 4).copy())
+                idx = np.searchsorted(used, idx).astype(np.uint8)
+                clut = pal[used].tobytes()
+            else:
+                rgba = tim2.decode_tim2(nut)[0][2]
+                idx, pal = quantize.quantize_rgba(rgba, 16)
+                clut = quantize.to_ps2_alpha(pal).astype(np.uint8).tobytes()
+            clut += bytes(64 - len(clut))
+            itype = 4
+        cols = ([(-k) % 3 for k in range(_EXT_PAD, 0, -1)] + list(range(w))
+                + [w - 3 + k % 3 for k in range(_EXT_PAD)])
+        return _tim_build(nut, idx[:kept_h, cols], clut, itype)
+    if w != EXTEND_W:
+        return nut
+    idx = idx[:, _EXT_PAD:_EXT_PAD + 640]
+    if stock_h > idx.shape[0]:
+        idx = np.vstack([idx] + [idx[-1:]] * (stock_h - idx.shape[0]))
+    if stock_type == 5 and lay['image_type'] == 4:
+        pal = np.zeros((256, 4), np.uint8)
+        pal[:len(clut) // 4] = np.frombuffer(clut, np.uint8).reshape(-1, 4)
+        return _tim_build(nut, idx, tim2._unswizzle_clut256(pal).tobytes(), 5)
+    return _tim_build(nut, idx, clut, lay['image_type'])
+
+
+def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
+    """Bitmap sizes, shape sizes and matrices of EXTEND's pictures."""
+    spec = EXTEND.get(name)
+    h, sh = shapes(b)
+    if not spec or h is None:
+        return b
+    out = bytearray(b)
+    for bi, (stock_h, kept_h, _t) in spec.items():
+        if bi >= h['nbmp']:
+            continue
+        bo = h['bmp'] + 12 * bi
+        bw, bh = struct.unpack_from('<2H', b, bo + 4)
+        if (bw, bh) != ((640, stock_h) if on else (EXTEND_W, kept_h)):
+            continue
+        nw, nh = (EXTEND_W, kept_h) if on else (640, stock_h)
+        struct.pack_into('<2H', out, bo + 4, nw, nh)
+        mats = set()
+        for s in sh:
+            if s['bmp'] == bi:
+                struct.pack_into('<2f', out, s['off'] + 28, nw, nh)
+                mats.add(s['mat'])
+        for mi in mats:
+            o = _mat_off(h, mi) + 48
+            tx = struct.unpack_from('<f', out, o)[0]
+            struct.pack_into('<f', out, o, tx - _EXT_PAD if on else tx + _EXT_PAD)
+    return bytes(out)
+
+
+# --------------------------------------------------------------------------- #
 #  enso_parts.bin: where the enso (play) screen puts each part
 # --------------------------------------------------------------------------- #
 # 36-byte records from header[9], header[2] of them: u32 layer, u32 0,
@@ -480,9 +606,18 @@ def widen_archive(archive, on: bool = True, log=print) -> int:
                 return archive.read_file(g, ne) if ne else None
             data = archive.read_file(g, e)
             new = widen_swg(data, e['name'], on, flat_lookup(read_nut))
+            new = _extend_swg(new, e['name'], on)
             if new != data:
                 archive.stage_replace(g['index'], e['index'], new)
                 n += 1
+            for bi, keep in EXTEND.get(e['name'], {}).items():
+                ne = by_name.get(f'{stem}_{bi:05d}.nut')
+                if ne:
+                    nut = archive.read_file(g, ne)
+                    new = extend_nut(nut, keep, on)
+                    if new != nut:
+                        archive.stage_replace(g['index'], ne['index'], new)
+                        n += 1
     log(f'{n} layouts {"widened" if on else "put back to 4:3"}')
     return n
 
@@ -509,7 +644,8 @@ def set_image_layouts(img, on: bool = True, partition: str | None = None,
                 return 0
             for g in arc.layout.groups:
                 for e in arc.layout.files_for_group(g):
-                    if e['name'].endswith('.swg') or e['name'] == PARTS_NAME:
+                    if (e['name'].endswith('.swg') or e['name'] == PARTS_NAME
+                            or e['name'] in _EXTENDED_NUTS):
                         want[(g['name'], e['name'])] = arc.read_file(g, e)
             ol, od = td / 'list.bin', td / 'DATA.000'
             arc.save(ol, od, allow_relayout=True)
