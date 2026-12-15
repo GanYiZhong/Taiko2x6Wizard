@@ -328,6 +328,12 @@ TL_SHIFT = {'tutorial.swg': ((36, 37, 38, 43), -96, (4325, 146.5))}
 TL_ENLARGE = {'dance_bg_04.swg': ((0, 3, 62, 64, 66), (6655, 1.0)),
               'dance_bg_05.swg': ((27,), (461, 83.57171630859375)),
               'dance_bg_ymck.swg': ((0, 1, 19, 20), (34049, 1.0))}
+# Sprites the root places at `depths` whose objects slide in from the right to
+# x 0 (the tutorial's notes, to their hit mark): every positive x of theirs
+# goes K as far, so they start past the 16:9 edge and still arrive on the same
+# frame. Matrices other sprites use too are left. {layout: (depths, (matrix,
+# stock x))}.
+TL_SPREAD = {'tutorial.swg': ((43,), (608, 540.0))}
 BAR_LEFT = {'enso_kyokumei_ac.swg': (0,)}
 BAR_SX = 43 / 32
 # Layouts whose 544x120 lane is lengthened like the play screen's
@@ -496,6 +502,8 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                 plan.pop(mi, None) if on and (sx, sy) == (f, f) else None
     if name in TL_ENLARGE:
         plan.update(_tl_enlarge_plan(b, h, name, on))
+    if name in TL_SPREAD:
+        plan.update(_tl_spread_plan(b, h, name, on))
     if name in TL_SHIFT:
         plan.update(_tl_shift_plan(b, h, name, on))
     for bi, f in STRETCH_X.get(name, {}).items():
@@ -565,6 +573,42 @@ def _tl_enlarge_plan(b, h, name, on):
                 return {}
             plan[mi] = back
     return plan
+
+
+def _tl_spread_plan(b, h, name, on):
+    from ..graphics.swg_timeline import Timeline, SHAPE
+    depths, (probe, stock) = TL_SPREAD[name]
+    if probe >= h['nmat'] or _mvals(b, h, probe)[2] != (stock if on else _f32(stock * K)):
+        return {}
+    try:
+        tl = Timeline(b)
+    except (ValueError, struct.error, IndexError):
+        return {}
+    if len(tl.roots) != 1:
+        return {}
+    root = tl.roots[0]
+    sprites = {o['char'] for f in range(len(tl.frames[root]))
+               for o in tl.display(root, f) if o['depth'] in depths
+               and tl.chars[o['char']][0] != SHAPE}
+    users = {}
+    for sp in tl.frames:
+        for f in range(len(tl.frames[sp])):
+            for o in tl.display(sp, f):
+                users.setdefault(o['mat'], set()).add(sp)
+    shape_mats = {m for c, (k, _p) in enumerate(tl.chars) if k == SHAPE
+                  for _bm, m, _w, _h in tl.shape(c)}
+    plan = {}
+    for mi, us in users.items():
+        if not us <= sprites or mi in shape_mats:
+            continue
+        sx, sy, tx, ty, *_ = _mvals(b, h, mi)
+        if tx <= 0:
+            continue
+        ntx = _f32(tx * K) if on else _undo(tx)
+        if ntx is None:
+            return {}
+        plan[mi] = (sx, sy, ntx, ty)
+    return plan if probe in plan else {}
 
 
 def _tl_shift_plan(b, h, name, on):

@@ -558,3 +558,17 @@ def test_full_width_placements_enlarged_about_the_stage_centre(monkeypatch):
     assert _mat(w, mo, 0) == _mat(b, mo, 0)                  # the shared shape's own
     assert WS.widen_swg(w, "bg.swg") == w
     assert WS.widen_swg(w, "bg.swg", on=False) == b          # 0 exactly again
+
+
+def test_notes_slide_in_from_past_the_new_edge(monkeypatch):
+    b, mo = _swg((640, 480), [(64, 64)], [(0, 0, 64, 64)],
+                 [(1, 1, -32, -32), (1, 1, 540, 0), (1, 1, -91, 0), (1, 1, 147, 224)])
+    base = len(b)
+    notes = [[(4, 0, 0, -1, 1)], [(2, base, base + 20, 2)]]   # 540, then past the mark
+    b = _with_timeline(b, 1, [notes, [[(4, 0, 1, -1, 3)]]])
+    monkeypatch.setitem(WS.TL_SPREAD, "notes.swg", ((0,), (1, 540.0)))
+    w = WS.widen_swg(b, "notes.swg")
+    assert _mat(w, mo, 1)[2] == 720 and _mat(w, mo, 2)[2] == -91
+    assert _mat(w, mo, 3) == _mat(b, mo, 3)                  # the root's placement
+    assert WS.widen_swg(w, "notes.swg") == w
+    assert WS.widen_swg(w, "notes.swg", on=False) == b
