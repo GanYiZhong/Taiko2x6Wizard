@@ -267,6 +267,10 @@ ENLARGE = {'tutorial.swg': (61,)}
 # frame (the timeline's placements are not read here): only widened sideways,
 # about their centre. The new song announcement's navy sky (16 wide, x40).
 WIDEN = {'announce_new_song.swg': (24,)}
+# Backgrounds under a camera that zooms out (to 0.854 on the difficulty
+# select): enlarged about their centre by more than K so they still reach the
+# 16:9 edges. {layout: {bitmap: factor}}; 13/8 is exact, so is the undo.
+ZOOM_BG = {'course_select.swg': {6: 13 / 8}}
 # Solid bars anchored at their left end whose part is moved to the right
 # edge: lengthened leftwards to the screen's left edge, their right end kept.
 # The play screen's song title bar. 43/32 is exact, so is the undo.
@@ -420,6 +424,22 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                         and _scaled(kind, ux, uy, utx, uty) == (sx, sy, tx, ty)):
                     plan[mi] = (ux, uy, utx, uty)
                     break
+    for bi, f in ZOOM_BG.get(name, {}).items():
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            base = None
+            if (sx, sy) == (1.0, 1.0):
+                base = (tx, ty)
+            elif (sx, sy) == (_f32(K), _f32(K)) and None not in (_undo(tx), _undo(ty)):
+                base = (_undo(tx), _undo(ty))           # an earlier build's 4/3
+            if on and base is not None:
+                plan[mi] = (f, f, base[0] * f, base[1] * f)
+            elif not on and (sx, sy) == (f, f):
+                plan[mi] = (1.0, 1.0, tx / f, ty / f)
+            elif not on and base is not None and (sx, sy) != (1.0, 1.0):
+                plan[mi] = (1.0, 1.0) + base
+            else:
+                plan.pop(mi, None) if on and (sx, sy) == (f, f) else None
     for bi in BAR_LEFT.get(name, ()):
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
             bw = next(s['bw'] for s in sh if s['bmp'] == bi)
@@ -687,11 +707,20 @@ def _parts(b: bytes):
     return out
 
 
-def _part_dx(p) -> int:
+def _part_dx(p, v1: bool = False) -> int:
+    """How far part `p` moves from stock. `v1`: the first build's rules (it
+    left the speech bubble in place and the branch text with the lane)."""
     if p['part'].startswith('ODORIKYARA'):          # dancers: spread by 4/3
         return round(320 + (p['x'] - 320) * 4 / 3) - p['x']
     if '_imo' in p['swg']:
         return 0                                     # full-screen animations
+    if not v1:
+        if p['swg'].endswith('_fukidashi'):
+            return PARTS_LEFT                        # Don's speech bubble, with him
+        if p['swg'].startswith('enso_lane_bunki'):
+            return PARTS_RIGHT                       # branch text, at the lane's end
+        if p['swg'].startswith('bachio'):
+            return 0                                 # the big drum stays mid-right
     if p['swg'].startswith(_LEFT_PARTS):
         return PARTS_LEFT
     if p['swg'].startswith(_RIGHT_PARTS):
@@ -712,22 +741,32 @@ def _dancer_back(x: int) -> int:
     return round(320 + (x - 320) * 3 / 4)
 
 
+def _built_v1(recs) -> bool:
+    """Whether a widened enso_parts.bin was laid out by the first build."""
+    return any(p['swg'].startswith('enso_lane_bunki')
+               and p['x'] == _LANE_X + PARTS_LEFT for p in recs)
+
+
 def move_parts(b: bytes, on: bool = True) -> bytes:
     """enso_parts.bin with the play-screen parts laid out for 16:9 (on), or
-    back where they were (off)."""
+    back where they were (off). One laid out by an earlier build is redone."""
     recs = _parts(b)
-    if _parts_state(recs) == on:
+    wide = _parts_state(recs)
+    v1 = wide and _built_v1(recs)
+    if wide == on and not v1:
         return b
     out = bytearray(b)
     for p in recs:
+        x = p['x']
+        if wide:                                     # back to stock first
+            if p['part'].startswith('ODORIKYARA'):
+                x = _dancer_back(x)
+            else:
+                x -= _part_dx(dict(p, x=x), v1)
         if on:
-            dx = _part_dx(p)
-        elif p['part'].startswith('ODORIKYARA'):
-            dx = _dancer_back(p['x']) - p['x']
-        else:
-            dx = -_part_dx(p)
-        if dx:
-            struct.pack_into('<i', out, p['off'] + 20, p['x'] + dx)
+            x += _part_dx(dict(p, x=x))
+        if x != p['x']:
+            struct.pack_into('<i', out, p['off'] + 20, x)
     return bytes(out)
 
 

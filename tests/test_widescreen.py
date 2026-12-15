@@ -222,6 +222,25 @@ def test_enso_parts_laid_out_like_the_wide_arcade_screens():
     assert WS.move_parts(on, on=False) == b
 
 
+def test_speech_bubble_with_don_branch_text_at_lane_end_first_build_redone():
+    recs = [("1PRE_N", "enso_lane", 104, 109),
+            ("1PBUNKIMOJI", "enso_lane_bunki", 104, 109),
+            ("FUKIDASHI", "don_1p_fukidashi", -30, -60),
+            ("2PFUKIDASHI", "katsu_2p_fukidashi", -30, 240),
+            ("BACHIO", "bachio", 416, 218)]
+    b = _parts_file(recs)
+    on = WS.move_parts(b)
+    assert [p["x"] for p in WS._parts(on)] == [8, 210, -126, -126, 416]
+    first = _parts_file([("1PRE_N", "enso_lane", 8, 109),        # the first build
+                         ("1PBUNKIMOJI", "enso_lane_bunki", 8, 109),
+                         ("FUKIDASHI", "don_1p_fukidashi", -30, -60),
+                         ("2PFUKIDASHI", "katsu_2p_fukidashi", -30, 240),
+                         ("BACHIO", "bachio", 320, 218)])
+    assert WS.move_parts(first) == on
+    assert WS.move_parts(first, on=False) == b
+    assert WS.move_parts(on, on=False) == b
+
+
 def test_timer_goes_to_the_new_corner_and_back():
     mats = [(1, 1, -40, -40)] + [(1, 1, 0, 0)] * 71 + [(1, 1, 580.05, 42)]
     b, mo = _swg((640, 128), [(80, 80)], [(0, 0, 80, 80)], mats)
@@ -416,3 +435,17 @@ def test_song_title_bar_reaches_the_left_edge_right_end_kept():
     assert _mat(w, mo, 1)[:4] == (1, 1, -72, -16)
     assert WS.widen_swg(w, name, True) == w
     assert WS.widen_swg(w, name, False) == b
+
+
+def test_zoomed_out_sky_enlarged_past_4_3_and_back():
+    b, mo = _swg((640, 480), [(16, 16)] * 6 + [(640, 480)], [(0, 6, 640, 480)],
+                 [(1, 1, -320, -240)])
+    name = "course_select.swg"
+    w = WS.widen_swg(b, name, True)
+    assert _mat(w, mo, 0)[:4] == (1.625, 1.625, -520, -390)
+    assert WS.widen_swg(w, name, True) == w
+    assert WS.widen_swg(w, name, False) == b
+    old = WS.widen_swg(b, "other.swg", True)               # an earlier build's 4/3
+    assert _mat(old, mo, 0)[0] == WS._f32(WS.K)
+    assert WS.widen_swg(old, name, True) == w
+    assert WS.widen_swg(old, name, False) == b
