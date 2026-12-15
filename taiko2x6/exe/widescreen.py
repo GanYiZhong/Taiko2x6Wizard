@@ -43,6 +43,10 @@ _CODE = {  # va: (stock word, widescreen word)
     0x001405DC: (0x25CE6840, 0x25CE0004),  # addiu $t6,0x6840 -> addiu $t6,$t6,4
     0x001405EC: (0xAFA00010, 0xAFA30010),  # sw $zero,0x10($sp) -> sw $v1,0x10($sp)
     0x003A683C: (0x44200000, 0x44554000),  # its width 640.0  -> 853.0
+    # sub_127A90 / sub_127BD8: a note shows once it is (688 - hit x) / speed
+    # away, 688 being 640 plus half a note: past the new right edge instead
+    0x003A6268: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
+    0x003A6274: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
 }
 # Words an earlier build changed by mistake; both ways put the stock word back.
 # sub_21C6B8 / sub_21C7A8 copy the last frame back over the whole screen (a
