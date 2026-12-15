@@ -11,7 +11,7 @@ QUIET = dict(log=lambda s: None)
 
 def _exe():
     buf = bytearray(0x3A8000 - T.DELTA)
-    for va, (old, _new) in WS._CODE.items():
+    for va, (old, _new) in list(WS._CODE.items()) + list(WS._RETIRED.items()):
         struct.pack_into("<I", buf, va - T.DELTA, old)
     struct.pack_into("<f", buf, WS._RIGHT_VA - T.DELTA, 640.0)
     for va in WS._ASPECT_VAS:
@@ -390,3 +390,29 @@ def test_announce_sky_strip_widened_sideways_about_its_centre():
     assert WS.widen_swg(w, name, True) == w
     assert WS.widen_swg(w, name, False) == b
     assert WS.widen_swg(b, "other.swg", True) == b
+
+
+def test_earlier_builds_frame_copy_words_put_back():
+    stock = _exe()
+    old = bytearray(WS.patch(stock, T.DELTA, **QUIET))
+    for va, (_s, bad) in WS._RETIRED.items():          # what an earlier build wrote
+        struct.pack_into("<I", old, va - T.DELTA, bad)
+    old = bytes(old)
+    assert not WS.is_on(old, T.DELTA)                  # so it gets patched again
+    on = WS.patch(old, T.DELTA, **QUIET)
+    assert on == WS.patch(stock, T.DELTA, **QUIET) and WS.is_on(on, T.DELTA)
+    assert WS.unpatch(old, T.DELTA, **QUIET) == stock
+
+
+def test_song_title_bar_reaches_the_left_edge_right_end_kept():
+    b, mo = _swg((640, 32), [(640, 32), (144, 32)],
+                 [(0, 0, 640, 32), (1, 1, 144, 32)],
+                 [(1, 1.125, 0, -2), (1, 1, -72, -16)])
+    name = "enso_kyokumei_ac.swg"
+    w = WS.widen_swg(b, name, True)
+    sx, sy, tx, ty = _mat(w, mo, 0)[:4]
+    assert (sx, sy, tx, ty) == (43 / 32, 1.125, -220, -2)
+    assert tx + 640 * sx == 640                          # right end where it was
+    assert _mat(w, mo, 1)[:4] == (1, 1, -72, -16)
+    assert WS.widen_swg(w, name, True) == w
+    assert WS.widen_swg(w, name, False) == b

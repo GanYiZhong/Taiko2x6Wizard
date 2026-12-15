@@ -28,7 +28,7 @@ def _stock(monkeypatch):
     monkeypatch.setattr(SF, "CAVE_STOCK_SHA1", hashlib.sha1(fcave).hexdigest())
     buf[T._COUNTER_STR - T.DELTA:T._COUNTER_STR - T.DELTA + 8] = b"counter\0"
     from taiko2x6.exe import widescreen as WS
-    for va, (old, _new) in WS._CODE.items():
+    for va, (old, _new) in list(WS._CODE.items()) + list(WS._RETIRED.items()):
         put(va, old)
     struct.pack_into("<f", buf, WS._RIGHT_VA - T.DELTA, 640.0)
     for va in WS._ASPECT_VAS:

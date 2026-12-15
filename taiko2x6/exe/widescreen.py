@@ -43,12 +43,15 @@ _CODE = {  # va: (stock word, widescreen word)
     0x001405DC: (0x25CE6840, 0x25CE0004),  # addiu $t6,0x6840 -> addiu $t6,$t6,4
     0x001405EC: (0xAFA00010, 0xAFA30010),  # sw $zero,0x10($sp) -> sw $v1,0x10($sp)
     0x003A683C: (0x44200000, 0x44554000),  # its width 640.0  -> 853.0
-    # sub_21C6B8 / sub_21C7A8: the two full-screen quads drawn every frame
-    # (x 0.5 w 640: everything outside the 4:3 frame kept old pictures)
-    0x0021C708: (0x3C0D003A, 0x3C03C2D5),  # lui $t5,0x3A     -> lui  $v1,0xC2D5
-    0x0021C710: (0x25AD54CC, 0x25ED0004),  # addiu $t5,0x54CC -> addiu $t5,$t7,4
-    0x0021C734: (0xE7A20010, 0xAFA30010),  # swc1 $f2,0x10($sp) -> sw $v1,0x10($sp)
-    0x003A54C8: (0x44200000, 0x44554000),  # 640.0 -> 853.0
+}
+# Words an earlier build changed by mistake; both ways put the stock word back.
+# sub_21C6B8 / sub_21C7A8 copy the last frame back over the whole screen (a
+# blur); their 0.5..640 is where they read it in that frame, not where they draw.
+_RETIRED = {  # va: (stock word, the earlier build's word)
+    0x0021C708: (0x3C0D003A, 0x3C03C2D5),
+    0x0021C710: (0x25AD54CC, 0x25ED0004),
+    0x0021C734: (0xE7A20010, 0xAFA30010),
+    0x003A54C8: (0x44200000, 0x44554000),
     0x0021C7EC: (0x3C0D003A, 0x3C03C2D5),
     0x0021C7F4: (0x25AD54DC, 0x25ED0004),
     0x0021C818: (0xE7A20010, 0xAFA30010),
@@ -71,11 +74,12 @@ def _word(dec, va, delta):
 
 
 def is_on(dec: bytes, delta: int) -> bool:
-    return all(_word(dec, va, delta) == new for va, (_old, new) in _CODE.items())
+    return (all(_word(dec, va, delta) == new for va, (_old, new) in _CODE.items())
+            and all(_word(dec, va, delta) == old for va, (old, _x) in _RETIRED.items()))
 
 
 def _check(dec, delta):
-    for va, (old, new) in _CODE.items():
+    for va, (old, new) in list(_CODE.items()) + list(_RETIRED.items()):
         if _word(dec, va, delta) not in (old, new):
             raise WidescreenError(f'{va:08X}: unexpected code '
                                   f'{_word(dec, va, delta):08X}; not this taiko')
@@ -91,6 +95,8 @@ def patch(dec: bytes, delta: int, log=print) -> bytes:
     b = bytearray(dec)
     for va, (_old, new) in _CODE.items():
         struct.pack_into('<I', b, va - delta, new)
+    for va, (old, _x) in _RETIRED.items():
+        struct.pack_into('<I', b, va - delta, old)
     b[_RIGHT_VA - delta:_RIGHT_VA - delta + 4] = _FRIGHT
     for va in _ASPECT_VAS:
         b[va - delta:va - delta + 4] = _A169
@@ -102,7 +108,7 @@ def patch(dec: bytes, delta: int, log=print) -> bytes:
 def unpatch(dec: bytes, delta: int, log=print) -> bytes:
     _check(dec, delta)
     b = bytearray(dec)
-    for va, (old, _new) in _CODE.items():
+    for va, (old, _new) in list(_CODE.items()) + list(_RETIRED.items()):
         struct.pack_into('<I', b, va - delta, old)
     b[_RIGHT_VA - delta:_RIGHT_VA - delta + 4] = _F640
     for va in _ASPECT_VAS:
@@ -261,6 +267,11 @@ ENLARGE = {'tutorial.swg': (61,)}
 # frame (the timeline's placements are not read here): only widened sideways,
 # about their centre. The new song announcement's navy sky (16 wide, x40).
 WIDEN = {'announce_new_song.swg': (24,)}
+# Solid bars anchored at their left end whose part is moved to the right
+# edge: lengthened leftwards to the screen's left edge, their right end kept.
+# The play screen's song title bar. 43/32 is exact, so is the undo.
+BAR_LEFT = {'enso_kyokumei_ac.swg': (0,)}
+BAR_SX = 43 / 32
 # Layouts whose 544x120 lane is lengthened like the play screen's
 LANE_SWGS = ('enso_lane', 'tutorial.')
 
@@ -409,6 +420,14 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                         and _scaled(kind, ux, uy, utx, uty) == (sx, sy, tx, ty)):
                     plan[mi] = (ux, uy, utx, uty)
                     break
+    for bi in BAR_LEFT.get(name, ()):
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+            bw = next(s['bw'] for s in sh if s['bmp'] == bi)
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            if on and sx == 1.0:
+                plan[mi] = (BAR_SX, sy, tx - bw * (BAR_SX - 1), ty)
+            elif not on and sx == BAR_SX:
+                plan[mi] = (1.0, sy, tx + bw * (BAR_SX - 1), ty)
     return h, plan
 
 
