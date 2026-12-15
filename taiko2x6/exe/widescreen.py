@@ -125,8 +125,11 @@ def unpatch(dec: bytes, delta: int, log=print) -> bytes:
 #  the SWG layouts
 # --------------------------------------------------------------------------- #
 K = struct.unpack('<f', struct.pack('<f', 4 / 3))[0]   # background enlargement
-LANE_K = 1.24            # lane from x=76 (parts moved left) to past the 746.5 edge
-_OLD_LANE_K = (1.2, 1.37)  # what earlier builds used
+LANE_K = 1.26            # lane from x=82 (parts moved left) to past the 746.5 edge
+_OLD_LANE_K = (1.2, 1.37, 1.24)  # what earlier builds used (tx left as stock)
+# The lane bitmap's first opaque column: lengthened about it, so the lane still
+# starts under the drum panel's edge as in stock
+LANE_X0 = 6
 LANE_BITMAP = (544, 120)
 FILL_MAX = 16            # a bitmap this small, scaled up, is a flat fill
 
@@ -475,10 +478,17 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
             continue                                   # rotated (a hair is fine)
         if lane and all((s['bw'], s['bh']) == LANE_BITMAP for s in ss):
             olds = {_f32(k) for k in _OLD_LANE_K}
-            if on and (sx == 1.0 or sx in olds):
-                plan[mi] = (_f32(LANE_K), sy, tx, ty)
-            elif not on and (sx == _f32(LANE_K) or sx in olds):
-                plan[mi] = (1.0, sy, tx, ty)
+            dx = LANE_X0 * (1 - LANE_K)
+            if sx == _f32(LANE_K):
+                stx = _unshift(tx, dx)
+            else:
+                stx = tx if (sx == 1.0 or sx in olds) else None
+            if stx is None:
+                continue
+            if on and sx != _f32(LANE_K):
+                plan[mi] = (_f32(LANE_K), sy, _f32(stx + dx), ty)
+            elif not on and sx != 1.0:
+                plan[mi] = (1.0, sy, stx, ty)
             continue
         if on:
             kinds = {_bg_kind(h, s, sx, sy, tx, ty, flat, name) for s in ss}

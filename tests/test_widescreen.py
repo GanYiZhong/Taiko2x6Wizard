@@ -104,7 +104,7 @@ def test_lane_lengthened_from_its_left_end():
                  [(1, 1, -272, -60), (1, 1, -84, -84)])
     w = WS.widen_swg(b, "enso_lane_hit.swg")
     sx, sy, tx, ty = _mat(w, mo, 0)
-    assert (sx, sy, tx, ty) == (pytest.approx(WS.LANE_K), 1, -272, -60)
+    assert (sx, sy, tx, ty) == pytest.approx((WS.LANE_K, 1, -272 - 6 * (WS.LANE_K - 1), -60))
     assert _mat(w, mo, 1) == _mat(b, mo, 1)
     assert WS.widen_swg(b, "other.swg") == b          # only the lane files
     assert WS.widen_swg(w, "enso_lane_hit.swg", on=False) == b
@@ -430,7 +430,7 @@ def test_tutorial_scene_enlarged_and_lane_lengthened():
                  [(1, 1, -320, -92), (1, 1, -272, -60), (1, 1, -32, -32)])
     w = WS.widen_swg(b, "tutorial.swg")
     assert _mat(w, mo, 0) == pytest.approx((4 / 3, 4 / 3, -426.6667, -122.6667), rel=1e-5)
-    assert _mat(w, mo, 1) == pytest.approx((WS.LANE_K, 1, -272, -60))
+    assert _mat(w, mo, 1) == pytest.approx((WS.LANE_K, 1, -272 - 6 * (WS.LANE_K - 1), -60))
     assert _mat(w, mo, 2) == _mat(b, mo, 2)
     assert WS.widen_swg(w, "tutorial.swg") == w
     assert WS.widen_swg(w, "tutorial.swg", False) == b
