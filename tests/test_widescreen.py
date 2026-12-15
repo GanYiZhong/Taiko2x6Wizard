@@ -479,16 +479,15 @@ def test_announce_sky_strip_widened_sideways_about_its_centre():
     assert WS.widen_swg(b, "other.swg", True) == b
 
 
-def test_earlier_builds_frame_copy_words_put_back():
+def test_mask_quads_cover_the_wide_screen():
     stock = _exe()
-    old = bytearray(WS.patch(stock, T.DELTA, **QUIET))
-    for va, (_s, bad) in WS._RETIRED.items():          # what an earlier build wrote
-        struct.pack_into("<I", old, va - T.DELTA, bad)
-    old = bytes(old)
-    assert not WS.is_on(old, T.DELTA)                  # so it gets patched again
-    on = WS.patch(old, T.DELTA, **QUIET)
-    assert on == WS.patch(stock, T.DELTA, **QUIET) and WS.is_on(on, T.DELTA)
-    assert WS.unpatch(old, T.DELTA, **QUIET) == stock
+    on = WS.patch(stock, T.DELTA, **QUIET)
+    for va in (0x0021C734, 0x0021C818):                # x from $v1 (-106.5)
+        assert struct.unpack_from("<I", on, va - T.DELTA)[0] == 0xAFA30010
+    for va in (0x003A54C8, 0x003A54D8):                # width 853
+        assert struct.unpack_from("<f", on, va - T.DELTA)[0] == 853.0
+    assert WS.patch(on, T.DELTA, **QUIET) == on
+    assert WS.unpatch(on, T.DELTA, **QUIET) == stock
 
 
 def test_song_title_bar_reaches_the_left_edge_right_end_kept():

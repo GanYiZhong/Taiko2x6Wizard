@@ -47,20 +47,21 @@ _CODE = {  # va: (stock word, widescreen word)
     # away, 688 being 640 plus half a note: past the new right edge instead
     0x003A6268: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
     0x003A6274: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
-}
-# Words an earlier build changed by mistake; both ways put the stock word back.
-# sub_21C6B8 / sub_21C7A8 copy the last frame back over the whole screen (a
-# blur); their 0.5..640 is where they read it in that frame, not where they draw.
-_RETIRED = {  # va: (stock word, the earlier build's word)
-    0x0021C708: (0x3C0D003A, 0x3C03C2D5),
-    0x0021C710: (0x25AD54CC, 0x25ED0004),
-    0x0021C734: (0xE7A20010, 0xAFA30010),
-    0x003A54C8: (0x44200000, 0x44554000),
+    # sub_21C6B8 / sub_21C7A8 (swg::NURenderer's mask begin and end): a
+    # full-screen quad at x 0.5 w 640 (uv 0..1) that sets up and clears the
+    # mask; left at 4:3 the masked wipes (the rainbow scene change) show what
+    # is outside it past the old edges. x -> LEFT, w -> 853.
+    0x0021C708: (0x3C0D003A, 0x3C03C2D5),  # lui $t5,0x3A      -> lui $v1,0xC2D5
+    0x0021C710: (0x25AD54CC, 0x25ED0004),  # addiu $t5,0x54CC  -> addiu $t5,$t7,4
+    0x0021C734: (0xE7A20010, 0xAFA30010),  # swc1 $f2,0x10($sp) -> sw $v1,0x10($sp)
+    0x003A54C8: (0x44200000, 0x44554000),  # its width 640.0   -> 853.0
     0x0021C7EC: (0x3C0D003A, 0x3C03C2D5),
     0x0021C7F4: (0x25AD54DC, 0x25ED0004),
     0x0021C818: (0xE7A20010, 0xAFA30010),
     0x003A54D8: (0x44200000, 0x44554000),
 }
+# Words an earlier build changed by mistake; both ways put the stock word back.
+_RETIRED = {}  # va: (stock word, the earlier build's word)
 _RIGHT_VA = 0x003A5420                      # 640.0, the projection's right edge
 _ASPECT_VAS = (0x003A63A4, 0x003A7D14, 0x003A640C)   # 3D aspect, 4/3
 _F640 = struct.pack('<f', 640.0)
