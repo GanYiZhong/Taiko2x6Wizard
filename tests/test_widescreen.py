@@ -183,6 +183,72 @@ def test_rainbow_spread_and_its_tiles_widened_mascot_not():
     assert WS.widen_swg(w, "scene_change_rainbow.swg", on=False) == b
 
 
+def _with_timeline(b, nshapes, sprites):
+    """`b` (from _swg) with a timeline: characters 0..nshapes-1 are its shapes
+    (in order), then one sprite per entry of `sprites`, a list of frames, each
+    a list of commands (tuples of ints; a keep's offsets are made by the
+    callers from `_cmd_offsets`)."""
+    b = bytearray(b)
+    shp = [0x100 + 12 * struct.unpack_from("<I", b, 0x68)[0] + 40 * i
+           for i in range(nshapes)]
+    out = bytearray(b)
+    sprite_offs = []
+    for frames in sprites:
+        table = []
+        for cmds in frames:
+            table.append((len(out), len(cmds)))
+            for c in cmds:
+                out += struct.pack(f"<{len(c)}i", *c)
+        tab = len(out)
+        for q, n in table:
+            out += struct.pack("<2I", q, n)
+        sprite_offs.append(len(out))
+        out += struct.pack("<5I", 1, 0, 0, tab, len(frames))
+    chars = len(out)
+    for o in shp:
+        out += struct.pack("<2I", 0, o)
+    for o in sprite_offs:
+        out += struct.pack("<2I", 5, o)
+    struct.pack_into("<II", out, 0x7c, chars, nshapes + len(sprites))
+    return bytes(out)
+
+
+def test_timeline_read_from_its_commands():
+    # frame 0 places the shape (matrix 1), frame 1 moves it (2), frame 2 keeps
+    b2, mo = _swg((640, 480), [(64, 32)], [(0, 0, 64, 32)],
+                  [(1, 1, -32, -16), (1, 1, 10, 20), (2, 2, 30, 40), (1, 1, 320, 240)])
+    base = len(b2)
+    p0 = base                                            # frame 0's place
+    p1 = base + 20                                       # frame 1's move
+    inner = [[(4, 0, 0, -1, 1)], [(2, p0, p1, 2)], [(0, p0, p1, p1)]]
+    root = [[(4, 0, 1, -1, 3)]]                          # the sprite, centred
+    b2 = _with_timeline(b2, 1, [inner, root])
+    from taiko2x6.graphics.swg_timeline import Timeline
+    t = Timeline(b2)
+    assert t.roots == [2]
+    assert [o["mat"] for f in range(3) for o in t.display(1, f)] == [1, 2, 2]
+    assert t.placement_mats(2) == {3}
+    q = t.quads(1)
+    assert q[0][0] == 0 and q[0][1] == pytest.approx((2, 0, 30 + 320 - 64, 0, 2, 40 + 240 - 32))
+
+
+def test_rainbow_root_placement_stays_at_the_centre():
+    b, mo = _swg((640, 480), [(176, 104)], [(0, 0, 176, 104)],
+                 [(2, 2, -172, -102), (1, 1, 30, 0), (1, 1, 320, 240)])
+    inner = [[(4, 0, 0, -1, 1)]]
+    b = _with_timeline(b, 1, [inner, [[(4, 0, 1, -1, 2)]]])
+    name = "scene_change_rainbow.swg"
+    w = WS.widen_swg(b, name)
+    assert _mat(w, mo, 1) == pytest.approx((1, 1, 40, 0))         # inside: spread
+    assert _mat(w, mo, 2) == (1, 1, 320, 240)                      # the root: kept
+    assert WS.widen_swg(w, name) == w
+    assert WS.widen_swg(w, name, on=False) == b
+    old = bytearray(w)                                   # an earlier build's
+    struct.pack_into("<f", old, mo + 64 * 2 + 48, WS._f32(320 * WS.K))
+    assert WS.widen_swg(bytes(old), name) == w
+    assert WS.widen_swg(bytes(old), name, on=False) == b
+
+
 def _parts_file(recs):
     """A small enso_parts.bin: recs are (part, swg, x, y)."""
     swgs = sorted({r[1] for r in recs})
@@ -217,7 +283,9 @@ def test_enso_parts_laid_out_like_the_wide_arcade_screens():
                      ("DONHAIKEI01", "enso_1p_bg_01", 0, -14)])
     on = WS.move_parts(b)
     xs = [p["x"] for p in WS._parts(on)]
-    assert xs == [8, 50, 367, -27, 0, 0]
+    assert xs == [8, 50, 367, -27, 0, -107]
+    bg = WS._parts(on)[5]["off"]                       # the scrolling top band
+    assert struct.unpack_from("<2f", on, bg + 28) == pytest.approx((4 / 3, 4 / 3))
     assert WS.move_parts(on) == on
     assert WS.move_parts(on, on=False) == b
 
@@ -449,3 +517,44 @@ def test_zoomed_out_sky_enlarged_past_4_3_and_back():
     assert _mat(old, mo, 0)[0] == WS._f32(WS.K)
     assert WS.widen_swg(old, name, True) == w
     assert WS.widen_swg(old, name, False) == b
+
+
+def test_timeline_row_moved_with_the_lane_and_back(monkeypatch):
+    b, mo = _swg((640, 480), [(64, 32), (8, 8)], [(0, 0, 64, 32), (1, 1, 8, 8)],
+                 [(1, 1, -32, -16), (1, 1, -4, -4), (1, 1, 146.5, 225),
+                  (1, 1, 1.9, 237), (1, 1, 320, 240)])
+    base = len(b)
+    root = [[(4, 0, 0, -1, 2), (4, 1, 1, -1, 4)],         # the row, something else
+            [(2, base, base + 40, 3), (0, base + 20, base + 20, base + 20)]]
+    b = _with_timeline(b, 2, [root])
+    monkeypatch.setitem(WS.TL_SHIFT, "row.swg", ((0,), -96, (2, 146.5)))
+    w = WS.widen_swg(b, "row.swg")
+    assert _mat(w, mo, 2)[2] == 50.5 and _mat(w, mo, 3)[2] == pytest.approx(-94.1)
+    assert _mat(w, mo, 4) == _mat(b, mo, 4)                 # another depth's
+    assert WS.widen_swg(w, "row.swg") == w
+    assert WS.widen_swg(w, "row.swg", on=False) == b        # 1.9 exactly again
+
+
+def test_one_colour_per_row_sky_stretched_past_both_edges(monkeypatch):
+    b, mo = _swg((640, 184), [(8, 96)], [(0, 0, 8, 96)], [(1, 1, -3.6, -91.65)])
+    monkeypatch.setitem(WS.STRETCH_X, "sky.swg", {0: 3 / 2})
+    w = WS.widen_swg(b, "sky.swg")
+    assert _mat(w, mo, 0) == pytest.approx((1.5, 1, -5.4, -91.65))
+    assert WS.widen_swg(w, "sky.swg") == w
+    assert WS.widen_swg(w, "sky.swg", on=False) == b
+
+
+def test_full_width_placements_enlarged_about_the_stage_centre(monkeypatch):
+    b, mo = _swg((640, 184), [(640, 184), (16, 16)], [(0, 0, 640, 184), (0, 1, 16, 16)],
+                 [(1, 1, -319.65, -91.65), (1, 1, 319.65, 91.65), (1, 1, 320, 0),
+                  (1, 1, 100, 50)])
+    root = [[(4, 0, 0, -1, 1), (4, 1, 0, -1, 2), (4, 2, 0, -1, 3)]]
+    b = _with_timeline(b, 2, [root])
+    monkeypatch.setitem(WS.TL_ENLARGE, "bg.swg", ((0, 1), (1, 1.0)))
+    w = WS.widen_swg(b, "bg.swg")
+    assert _mat(w, mo, 1) == pytest.approx((4 / 3, 4 / 3, 319.5333, 91.5333), rel=1e-5)
+    assert _mat(w, mo, 2) == pytest.approx((4 / 3, 4 / 3, 320, -30.6667), rel=1e-5)
+    assert _mat(w, mo, 3) == _mat(b, mo, 3)                  # another depth's
+    assert _mat(w, mo, 0) == _mat(b, mo, 0)                  # the shared shape's own
+    assert WS.widen_swg(w, "bg.swg") == w
+    assert WS.widen_swg(w, "bg.swg", on=False) == b          # 0 exactly again

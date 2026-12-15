@@ -139,17 +139,28 @@ def _digits(x: float) -> int:
     return 10
 
 
-def _undo(v: float) -> float | None:
-    """The float32 that `_f32(x * K)` turned into `v`. Several can; the stock
+def _undo(v: float, k: float = K) -> float | None:
+    """The float32 that `_f32(x * k)` turned into `v`. Several can; the stock
     files were typed in by hand, so the one with the fewest digits wins."""
-    c = _f32(v / K)
+    c = _f32(v / k)
     bits = struct.unpack('<i', struct.pack('<f', c))[0]
     cands = []
     for d in range(-3, 4):
         x = struct.unpack('<f', struct.pack('<i', bits + d))[0]
-        if _f32(x * K) == v:
+        if _f32(x * k) == v:
             cands.append((_digits(x), abs(d), x))
     return min(cands)[2] if cands else None
+
+
+def _unshift(v: float, dx: float) -> float:
+    """The float32 that `_f32(x + dx)` turned into `v` (the shortest one)."""
+    c = _f32(v - dx)
+    bits = struct.unpack('<i', struct.pack('<f', c))[0]
+    # a small x loses bits next to a big dx; near 0 the steps are too fine
+    xs = [struct.unpack('<f', struct.pack('<i', bits + d))[0] for d in range(-64, 65)]
+    xs += [_f32(round(c, n)) for n in range(5)]
+    cands = [(_digits(x), abs(x - c), x) for x in xs if _f32(x + dx) == v]
+    return min(cands)[2] if cands else c
 
 
 def _header(b: bytes):
@@ -225,6 +236,17 @@ def _rainbow_state(sh):
     return None, None
 
 
+def _rainbow_roots(b) -> set[int]:
+    """The matrices the root timeline places the animation with (at the
+    screen's centre): they stay, only what is inside them spreads."""
+    from ..graphics.swg_timeline import Timeline
+    try:
+        tl = Timeline(b)
+        return set().union(*(tl.placement_mats(r) for r in tl.roots))
+    except (ValueError, struct.error, IndexError):
+        return set()
+
+
 def _rainbow_plan(b, h, sh, on):
     plan = {}
     # earlier builds widened the 256x256 pictures (Don and the rest): undo
@@ -233,15 +255,27 @@ def _rainbow_plan(b, h, sh, on):
         if (s['bw'], s['bh']) == (256, 256) and sx == _f32(K) and _undo(tx) is not None:
             plan[s['mat']] = (1.0, sy, _undo(tx), ty)
     tiles, widened = _rainbow_state(sh)
-    if tiles is None or widened == on:
+    if tiles is None:
+        return plan
+    roots = _rainbow_roots(b)
+    if widened:
+        # an earlier build spread the root placement too, moving the whole
+        # animation off centre: put it back (it was written by hand, so the
+        # stock value is the shorter one)
+        for i in roots:
+            sx, sy, tx, ty, *_ = _mvals(b, h, i)
+            u = _undo(tx)
+            if u is not None and u != tx and _digits(u) < _digits(tx):
+                plan[i] = (sx, sy, u, ty)
+    if widened == on:
         return plan
     tile_mats = {s['mat'] for s in tiles}
     if any(s['mat'] in tile_mats and s not in tiles for s in sh):
         return plan                       # a tile matrix shared with a picture
     shape_mats = {s['mat'] for s in sh}
     for i in range(h['nmat']):
-        if i in shape_mats and i not in tile_mats:
-            continue                      # a picture's own offset: kept
+        if i in shape_mats and i not in tile_mats or i in roots:
+            continue                      # a picture's own offset, the root: kept
         sx, sy, tx, ty, *_ = _mvals(b, h, i)
         ntx = _f32(tx * K) if on else _undo(tx)
         if ntx is None:
@@ -267,6 +301,11 @@ ENLARGE = {'tutorial.swg': (61,)}
 # frame (the timeline's placements are not read here): only widened sideways,
 # about their centre. The new song announcement's navy sky (16 wide, x40).
 WIDEN = {'announce_new_song.swg': (24,)}
+# Fills made of one colour per row, stretched by their placement from a point
+# off their centre: stretched sideways by their own factor so both 16:9 edges
+# are reached. {layout: {bitmap: factor}}. The taiko field's sky (8 wide, x80
+# from x=288).
+STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}}
 # Backgrounds under a camera that zooms out (to 0.854 on the difficulty
 # select): enlarged about their centre by more than K so they still reach the
 # 16:9 edges. {layout: {bitmap: factor}}; 13/8 is exact, so is the undo.
@@ -274,6 +313,17 @@ ZOOM_BG = {'course_select.swg': {6: 13 / 8}}
 # Solid bars anchored at their left end whose part is moved to the right
 # edge: lengthened leftwards to the screen's left edge, their right end kept.
 # The play screen's song title bar. 43/32 is exact, so is the undo.
+# Rows the root timeline places that move sideways with the play screen's
+# lane: every matrix those depths of the root use is moved by dx (no other
+# depth uses them). (matrix, stock x) tells a moved file from a stock one.
+# The tutorial's lane, drum, hit mark and notes.
+TL_SHIFT = {'tutorial.swg': ((36, 37, 38, 43), -96, (4325, 146.5))}
+# Full-width objects the root timeline places whose own shapes share a
+# matrix with small pictures: their placements are enlarged K about the
+# stage's centre instead. {layout: (depths, (matrix, stock x scale))}.
+TL_ENLARGE = {'dance_bg_04.swg': ((0, 3, 62, 64, 66), (6655, 1.0)),
+              'dance_bg_05.swg': ((27,), (461, 83.57171630859375)),
+              'dance_bg_ymck.swg': ((0, 1, 19, 20), (34049, 1.0))}
 BAR_LEFT = {'enso_kyokumei_ac.swg': (0,)}
 BAR_SX = 43 / 32
 # Layouts whose 544x120 lane is lengthened like the play screen's
@@ -440,6 +490,17 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                 plan[mi] = (1.0, 1.0) + base
             else:
                 plan.pop(mi, None) if on and (sx, sy) == (f, f) else None
+    if name in TL_ENLARGE:
+        plan.update(_tl_enlarge_plan(b, h, name, on))
+    if name in TL_SHIFT:
+        plan.update(_tl_shift_plan(b, h, name, on))
+    for bi, f in STRETCH_X.get(name, {}).items():
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            if on and sx == 1.0:
+                plan[mi] = (_f32(f), sy, _f32(tx * f), ty)
+            elif not on and sx == _f32(f) and _undo(tx, f) is not None:
+                plan[mi] = (1.0, sy, _undo(tx, f), ty)
     for bi in BAR_LEFT.get(name, ()):
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
             bw = next(s['bw'] for s in sh if s['bmp'] == bi)
@@ -449,6 +510,74 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
             elif not on and sx == BAR_SX:
                 plan[mi] = (1.0, sy, tx + bw * (BAR_SX - 1), ty)
     return h, plan
+
+
+def _uncentre(v: float, c: float) -> float | None:
+    """The float32 that `_f32(K * (x - c) + c)` turned into `v` (shortest)."""
+    g = _f32((v - c) / K + c)
+    bits = struct.unpack('<i', struct.pack('<f', g))[0]
+    xs = [struct.unpack('<f', struct.pack('<i', bits + d))[0] for d in range(-64, 65)]
+    xs += [_f32(round(g, n)) for n in range(5)]    # near 0 the steps are too fine
+    cands = [(_digits(x), abs(x - g), x) for x in xs if _f32(K * (x - c) + c) == v]
+    return min(cands)[2] if cands else None
+
+
+def _root_depth_mats(b, depths):
+    """(the matrices the root's `depths` use, those its other depths use)."""
+    from ..graphics.swg_timeline import Timeline
+    try:
+        tl = Timeline(b)
+    except (ValueError, struct.error, IndexError):
+        return None, None
+    if len(tl.roots) != 1:
+        return None, None
+    root = tl.roots[0]
+    mine, others = set(), set()
+    for f in range(len(tl.frames[root])):
+        for o in tl.display(root, f):
+            (mine if o['depth'] in depths else others).add(o['mat'])
+    return mine, others
+
+
+def _tl_enlarge_plan(b, h, name, on):
+    depths, (probe, stock) = TL_ENLARGE[name]
+    if probe >= h['nmat'] or _mvals(b, h, probe)[0] != (stock if on else _f32(stock * K)):
+        return {}
+    mine, others = _root_depth_mats(b, depths)
+    if not mine or probe not in mine or mine & others:
+        return {}
+    cx, cy = h['res'][0] / 2, h['res'][1] / 2
+    plan = {}
+    for mi in mine:
+        sx, sy, tx, ty, r1, r2 = _mvals(b, h, mi)
+        if r1 or r2:
+            return {}                     # turned: not a plain placement
+        if on:
+            plan[mi] = (_f32(sx * K), _f32(sy * K),
+                        _f32(K * (tx - cx) + cx), _f32(K * (ty - cy) + cy))
+        else:
+            back = (_undo(sx), _undo(sy), _uncentre(tx, cx), _uncentre(ty, cy))
+            if None in back:
+                return {}
+            plan[mi] = back
+    return plan
+
+
+def _tl_shift_plan(b, h, name, on):
+    depths, dx, (probe, stock) = TL_SHIFT[name]
+    if probe >= h['nmat']:
+        return {}
+    tx = _mvals(b, h, probe)[2]
+    if tx != (stock if on else _f32(stock + dx)):
+        return {}
+    mine, others = _root_depth_mats(b, depths)
+    if not mine or probe not in mine or mine & others:
+        return {}
+    plan = {}
+    for mi in mine:
+        sx, sy, tx, ty, *_ = _mvals(b, h, mi)
+        plan[mi] = (sx, sy, _f32(tx + dx) if on else _unshift(tx, dx), ty)
+    return plan
 
 
 def widen_swg(b: bytes, name: str, on: bool = True, flat=None) -> bytes:
@@ -747,24 +876,41 @@ def _built_v1(recs) -> bool:
                and p['x'] == _LANE_X + PARTS_LEFT for p in recs)
 
 
+# The top (and 2P bottom) play backgrounds: 896-wide patterns that scroll
+# 255 to the left and loop, so no shift covers 16:9 the whole loop. They are
+# enlarged K about the left of the 16:9 frame (cropped below, behind the lane):
+# 4/3 * (896 - 255) - 107 reaches 747.7.
+_BG_PARTS = ('enso_1p_bg_', 'enso_2p_bg_')
+BG_X = -107
+
+
+def _is_bg(p) -> bool:
+    return p['swg'].startswith(_BG_PARTS)
+
+
 def move_parts(b: bytes, on: bool = True) -> bytes:
     """enso_parts.bin with the play-screen parts laid out for 16:9 (on), or
     back where they were (off). One laid out by an earlier build is redone."""
     recs = _parts(b)
     wide = _parts_state(recs)
     v1 = wide and _built_v1(recs)
-    if wide == on and not v1:
-        return b
     out = bytearray(b)
     for p in recs:
         x = p['x']
-        if wide:                                     # back to stock first
-            if p['part'].startswith('ODORIKYARA'):
-                x = _dancer_back(x)
-            else:
-                x -= _part_dx(dict(p, x=x), v1)
-        if on:
-            x += _part_dx(dict(p, x=x))
+        if _is_bg(p):                     # by its own scale: earlier builds left it
+            sx, sy = struct.unpack_from('<2f', b, p['off'] + 28)
+            big = (sx, sy) == (_f32(K), _f32(K))
+            x0 = x - BG_X if big else x
+            x, k = (x0 + BG_X, _f32(K)) if on else (x0, 1.0)
+            struct.pack_into('<2f', out, p['off'] + 28, k, k)
+        else:
+            if wide:                                 # back to stock first
+                if p['part'].startswith('ODORIKYARA'):
+                    x = _dancer_back(x)
+                else:
+                    x -= _part_dx(dict(p, x=x), v1)
+            if on:
+                x += _part_dx(dict(p, x=x))
         if x != p['x']:
             struct.pack_into('<i', out, p['off'] + 20, x)
     return bytes(out)
