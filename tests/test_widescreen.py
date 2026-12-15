@@ -618,3 +618,19 @@ def test_drum_panel_stretched_to_the_left_edge():
     assert _mat(w, mo, 1) == _mat(b, mo, 1)                 # the drum itself
     assert WS.widen_swg(w, "enso_1p_taiko.swg") == w
     assert WS.widen_swg(w, "enso_1p_taiko.swg", on=False) == b
+
+
+def test_game_over_curtain_stripes_span_the_wide_screen():
+    # bitmaps 10/21/22/23 share matrix 0 (-322 stock); bitmap 0 is apart
+    bm = [(128, 128)] * 24
+    shapes = [(1, 0, 128, 128)] + [(0, i, 128, 128) for i in (10, 21, 22, 23)]
+    b, mo = _swg((128, 128), bm, shapes, [(1, 1, -322, -124), (1, 1, -52, -76)])
+    name = "gameover_curtain.swg"
+    w = WS.widen_swg(b, name)
+    sx, _sy, tx, _ty = _mat(w, mo, 0)
+    left = 3 + 2 * (sx * 318 + tx)          # the resting stripes' visible columns
+    right = 3 + 2 * (sx * 636.25 + tx)
+    assert left <= -106.5 and right >= 746.5
+    assert _mat(w, mo, 1) == _mat(b, mo, 1)
+    assert WS.widen_swg(w, name) == w
+    assert WS.widen_swg(w, name, on=False) == b

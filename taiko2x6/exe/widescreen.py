@@ -321,6 +321,11 @@ STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}, 'result_simple.swg': {0: 3 / 2},
 # -70 to 120. {layout: (bitmap, stock tx, new tx, opaque right)}.
 PANEL = {'enso_1p_taiko.swg': (1, 1.0, -70.0, 120.0),
          'enso_2p_taiko.swg': (1, 1.0, -70.0, 120.0)}
+# Art drawn only across the old frame that must span 16:9: its shape matrix gets
+# a new x scale and offset. {layout: (bitmaps sharing it, stock tx, new sx,
+# new tx)}. The game-over curtain: its resting stripes (bitmap 23, columns
+# 318..636 visible, x2 from x 3) went from x -5 to 631; now from -109 to 750.
+REFIT = {'gameover_curtain.swg': ((10, 21, 22, 23), -322.0, 1.35, -485.5)}
 # Ground along the bottom (the results' hill): enlarged K with its top edge
 # kept, so it only grows sideways and down past the screen.
 GROUND = {'result_simple.swg': (86,),
@@ -545,6 +550,17 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
         nsx = _f32((right - ntx) / (right - stx))
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
             if any(s['mat'] == mi and s['bmp'] != bi for s in sh):
+                continue
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            if on and (sx, tx) == (1.0, stx):
+                plan[mi] = (nsx, sy, ntx, ty)
+            elif not on and (sx, tx) == (nsx, ntx):
+                plan[mi] = (1.0, sy, stx, ty)
+    if name in REFIT:
+        bis, stx, nsx, ntx = REFIT[name]
+        nsx, ntx = _f32(nsx), _f32(ntx)
+        for mi in {s['mat'] for s in sh if s['bmp'] in bis}:
+            if any(s['mat'] == mi and s['bmp'] not in bis for s in sh):
                 continue
             sx, sy, tx, ty = _mvals(b, h, mi)[:4]
             if on and (sx, tx) == (1.0, stx):
