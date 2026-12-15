@@ -120,7 +120,7 @@ def test_refuses_other_builds(monkeypatch):
 def test_cave_code_shape():
     code, labels = S._cave(331, S.layout(331)["rec"])
     assert len(code) <= S.CAVE_LEN and len(code) % 4 == 0
-    assert set(labels) == {"load", "save", "hist", "genre"}
+    assert set(labels) == {"load", "save", "hist", "genre", "alloc"}
     words = struct.unpack("<%dI" % (len(code) // 4), code)
     jal = lambda f: 0x0C000000 | (f >> 2)                       # noqa: E731
     assert jal(S.F_LOAD) in words and jal(S.F_MEMSET) in words
@@ -151,3 +151,112 @@ def test_genre_label_routine():
 def test_header_masks():
     assert [(s, n) for _va, s, n in S.MASK_SITES] == [(0x3410FE10, 0x34100010),
                                                      (0x3410FE80, 0x34100000)]
+
+
+class _Heap:
+    """First fit over a list of free blocks, like the game's when it is full."""
+
+    def __init__(self, *free):
+        self.free = sorted(free)                    # (start, size)
+        self.used = {}
+
+    def alloc(self, n):
+        n = (n + 63) & ~63
+        fit = [b for b in self.free if b[1] >= n]
+        if not fit:
+            return 0
+        at, size = min(fit, key=lambda b: b[1])     # best fit, as dlmalloc
+        self.free.remove((at, size))
+        if size > n:
+            self.free.append((at + n, size - n))
+        self.used[at] = n
+        return at
+
+    def release(self, at):
+        self.free = sorted(self.free + [(at, self.used.pop(at))])
+        out = []
+        for b in self.free:
+            if out and sum(out[-1]) == b[0]:
+                out[-1] = (out[-1][0], out[-1][1] + b[1])
+            else:
+                out.append(b)
+        self.free = out
+
+
+def _run_alloc(heap, size):
+    """Execute cave_alloc with memalign / free served by `heap`."""
+    code, labels = S._cave(603, S.layout(603)["rec"])
+    n = {v: k for k, v in S.R.items()}
+    r = dict.fromkeys(S.R, 0)
+    r.update(a0=64, a1=size, ra=0xDEAD0000, sp=0x1000, s0=11, s1=22, s2=33)
+    mem, pc, npc = {}, labels["alloc"], labels["alloc"] + 4
+    sx = lambda v: v - 0x10000 if v & 0x8000 else v
+    for _ in range(20000):
+        if pc in (S.F_MEMALIGN, S.F_FREE):
+            if pc == S.F_MEMALIGN:
+                assert r["a0"] == 64
+                r["v0"] = heap.alloc(r["a1"])
+            else:
+                heap.release(r["a0"])
+                r["v0"] = 0x5A5A
+            for k in ("a0", "a1", "t0", "t9"):
+                r[k] = 0x7777
+            pc, npc = r["ra"], r["ra"] + 4
+        if pc == 0xDEAD0000:
+            assert (r["sp"], r["s0"], r["s1"], r["s2"]) == (0x1000, 11, 22, 33)
+            return r["v0"]
+        w = struct.unpack_from("<I", code, pc - S.CAVE_VA)[0]
+        op, rs, rt, rd = w >> 26, n[w >> 21 & 31], n[w >> 16 & 31], n[w >> 11 & 31]
+        imm, jump = sx(w & 0xFFFF), None
+        if op == 0 and w & 63 in (0x21, 0x2D):
+            v = (r[rs] + r[rt]) & 0xFFFFFFFF
+            r[rd] = v - (1 << 32) if v >> 31 else v
+        elif op == 0 and w & 63 == 0x2B:
+            r[rd] = int(r[rs] < r[rt])
+        elif op == 0 and w & 63 == 0x08:
+            jump = r[rs]
+        elif w == 0:
+            pass
+        elif op == 0x09:
+            r[rt] = r[rs] + imm
+        elif op == 0x0F:
+            r[rt] = imm << 16
+        elif op == 0x3F:
+            mem[r[rs] + imm] = r[rt]
+        elif op == 0x37:
+            r[rt] = mem[r[rs] + imm]
+        elif op in (2, 3):
+            jump = (w & 0x3FFFFFF) << 2
+            if op == 3:
+                r["ra"] = pc + 8
+        elif (op == 4 and r[rs] == 0) or (op == 5 and r[rs]) or (op == 7 and r[rs] > 0):
+            jump = pc + 4 + 4 * imm
+        else:
+            assert op in (4, 5, 7), hex(w)
+        r["zero"] = 0
+        pc, npc = npc, (jump if jump is not None else npc + 4)
+    raise AssertionError("did not return")
+
+
+def test_big_groups_leave_the_largest_free_block():
+    course, select, select_music = 8508480, 10365632, 3002368
+    # the hang: 8.9 MB below, the rest of the RAM above
+    lo, hi = (0x2754B48, 0x884DF0), (0x2FD9938, 0x3F80000 - 0x2FD9938)
+    plain = _Heap(hi)                       # `lo` still holds the play screen
+    plain.alloc(course)
+    plain.free.append(lo)
+    assert plain.alloc(select) == 0         # stock: spins forever
+
+    heap = _Heap(hi)
+    at = _run_alloc(heap, course)
+    assert at and len(heap.used) == 1       # the filler was given back
+    heap.used[lo[0]] = lo[1]
+    heap.release(lo[0])
+    assert heap.alloc(select) and heap.alloc(select_music)
+
+
+def test_small_groups_and_a_full_heap_behave_as_memalign():
+    heap = _Heap((0x1000000, 0x900000))
+    assert _run_alloc(heap, S.BIG_GROUP - 1) == 0x1000000
+    assert _run_alloc(_Heap((0x1000000, 0x900000)), 0x900000) == 0x1000000
+    assert _run_alloc(_Heap((0x1000000, 0x700000)), 0x900000) == 0

@@ -39,6 +39,14 @@ What this patch does (the song ceiling N comes from the arrayA patch):
      to 254, and stores 0xFF (= empty) in the play history for ids >= 255
      instead of a truncated byte that would credit another song.
 
+  5. Keeps the heap in one piece for the select textures. The file loader
+     (sub_104DB0) loads a whole archive group into one block, and spins
+     forever when memalign returns 0. On the 2nd song of a credit the 8.5 MB
+     course_select group landed in the middle of the free space, and with ~600
+     songs music_texture.music_select (10.4 MB) no longer fit on either side
+     (8.9 + 7.9 MB free), so the difficulty select hung for good. Groups of
+     BIG_GROUP bytes and up now go where they leave the largest free block.
+
 Limits: N <= MAX_SONGS (the ctx allocation is an unsigned 16-bit immediate).
 The rank byte (+2) still wraps past 255 songs, which only affects ordering
 of the "popular" list, not memory safety.
@@ -143,6 +151,7 @@ HOOKS = [
     # move $a2,$v0 (genre -> "genre%d") -> jal cave_genre; the next word (the
     # call's delay slot) and the sprintf after it are untouched, and both
     # functions save $ra in their prologue.
+    (0x001050AC, 0x0C080D18, 'alloc'),  # sub_104DB0: jal memalign(64, group size)
     (0x00176594, 0x0040302D, 'genre'),  # sub_176550: genre bar
     (0x00176A80, 0x0040302D, 'genre'),  # sub_176618: song boards
     (0x00176C1C, 0x0040302D, 'genre'),
@@ -172,6 +181,15 @@ F_SAVE = 0x0017CC88                 # checksum ctx+2752 (then the caller copies 
 F_HIST = 0x001393E8                 # musicID -> history byte
 F_MEMSET = 0x002042F8               # memset(dst, val, n)
 F_MEMCPY = 0x00204144               # memcpy(dst, src, n)
+F_MEMALIGN = 0x00203460             # memalign(align, n), 0 when it does not fit
+F_FREE = 0x00203670                 # free(p)
+# cave_alloc: groups from this size up are placed (course_select 8.1 MB, the
+# tutorial's 7.4, song_select_level 4.8 - any of them splits the free space -
+# and the select textures of a big song list), trying a filler from
+# FILL_MAX bytes down in FILL_STEP steps. The heap ends at 0x3F80000.
+BIG_GROUP = 0x400000
+FILL_MAX = 0x2000000
+FILL_STEP = 0x40000
 DEF_SCORES = 0x002B9FC0             # u32[4] default best score per difficulty
 DEF_NAME_GP = -0x6F18               # gp-relative default name (every 2nd byte)
 
@@ -255,7 +273,7 @@ class _Asm:
 
 
 def _cave(songs: int, rec: int) -> tuple[bytes, dict]:
-    """Assemble the three cave routines. Returns (code, {label: VA})."""
+    """Assemble the cave routines. Returns (code, {label: VA})."""
     a = _Asm(CAVE_VA)
     new_off = rec - SAVE_BASE           # a0 + new_off = ctx + REC
     old_off = OLD_REC - SAVE_BASE       # a0 + 308     = old record 0
@@ -344,6 +362,50 @@ def _cave(songs: int, rec: int) -> tuple[bytes, dict]:
     a.jr('ra')
     a.nop()
 
+    # cave_alloc(a0 = 64, a1 = size): memalign. A big group is allocated while
+    # the largest filler that fits beside it is held, then the filler is freed:
+    # what is left over is the largest single block possible.
+    a.label('alloc')
+    a.lui('t0', BIG_GROUP >> 16)
+    a.emit(_r('a1', 't0', 't0', 0x2B))                  # sltu t0, a1, t0
+    a.beqz('t0', 'alloc_big')
+    a.nop()
+    a.j(F_MEMALIGN)                                     # tail call
+    a.nop()
+    a.label('alloc_big')
+    a.addiu('sp', 'sp', -0x30)
+    a.sd('ra', 0x20, 'sp'); a.sd('s0', 0x00, 'sp')
+    a.sd('s1', 0x08, 'sp'); a.sd('s2', 0x10, 'sp')
+    a.move('s0', 'a1')
+    a.lui('s1', FILL_MAX >> 16)
+    a.label('fill')
+    a.addiu('a0', 'zero', 64)
+    a.jal(F_MEMALIGN)
+    a.move('a1', 's1')                                  # delay
+    a.beqz('v0', 'fill_next')
+    a.move('s2', 'v0')                                  # delay: the filler
+    a.addiu('a0', 'zero', 64)
+    a.jal(F_MEMALIGN)
+    a.move('a1', 's0')                                  # delay
+    a.move('a0', 's2')
+    a.jal(F_FREE)
+    a.move('s2', 'v0')                                  # delay: the group
+    a.bnez('s2', 'alloc_out')
+    a.label('fill_next')
+    a.lui('t0', -FILL_STEP >> 16)                       # delay (harmless)
+    a.emit(_r('s1', 't0', 's1', 0x21))                  # addu s1, s1, t0
+    a.bgtz('s1', 'fill')
+    a.addiu('a0', 'zero', 64)                           # delay
+    a.jal(F_MEMALIGN)                                   # nothing fits beside it
+    a.move('a1', 's0')                                  # delay
+    a.move('s2', 'v0')
+    a.label('alloc_out')
+    a.move('v0', 's2')
+    a.ld('s2', 0x10, 'sp'); a.ld('s1', 0x08, 'sp')
+    a.ld('s0', 0x00, 'sp'); a.ld('ra', 0x20, 'sp')
+    a.jr('ra')
+    a.addiu('sp', 'sp', 0x30)                           # delay
+
     code = a.finish()
     # board table right after the code; fix up the lui/lbu that address it
     table_va = CAVE_VA + len(code)
@@ -358,7 +420,7 @@ def _cave(songs: int, rec: int) -> tuple[bytes, dict]:
     code += bytes(-len(code) % 4)
     if len(code) > CAVE_LEN:
         raise SongTablesError(f'cave code {len(code)} B > {CAVE_LEN} B')
-    return code, {k: a.labels[k] for k in ('load', 'save', 'hist', 'genre')}
+    return code, {k: a.labels[k] for k in ('load', 'save', 'hist', 'genre', 'alloc')}
 
 
 # --------------------------------------------------------------------------- #
@@ -494,7 +556,7 @@ def patch_records(dec: bytes, songs: int, log=print) -> bytes:
             raise SongTablesError(f'{va:08X}: unexpected call {w:08x}')
         _put(buf, va, want)
     log(f'cave {len(code)} B at {CAVE_VA:08X}: SRAM load/save sync of the first '
-        f'{STOCK_SONGS} records, history clamp, C-POP / header card boards')
+        f'{STOCK_SONGS} records, history clamp, C-POP / header card boards, big group placement')
 
     # folder headers as divider cards in the song list
     for va, stock, new in MASK_SITES:
