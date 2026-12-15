@@ -283,7 +283,7 @@ def test_enso_parts_laid_out_like_the_wide_arcade_screens():
                      ("DONHAIKEI01", "enso_1p_bg_01", 0, -14)])
     on = WS.move_parts(b)
     xs = [p["x"] for p in WS._parts(on)]
-    assert xs == [8, 50, 367, -27, 0, -107]
+    assert xs == [78, 120, 367, -27, 0, -107]
     bg = WS._parts(on)[5]["off"]                       # the scrolling top band
     assert struct.unpack_from("<2f", on, bg + 28) == pytest.approx((4 / 3, 4 / 3))
     assert WS.move_parts(on) == on
@@ -298,7 +298,7 @@ def test_speech_bubble_with_don_branch_text_at_lane_end_first_build_redone():
             ("BACHIO", "bachio", 416, 218)]
     b = _parts_file(recs)
     on = WS.move_parts(b)
-    assert [p["x"] for p in WS._parts(on)] == [8, 210, -126, -126, 416]
+    assert [p["x"] for p in WS._parts(on)] == [78, 210, -56, -56, 416]
     first = _parts_file([("1PRE_N", "enso_lane", 8, 109),        # the first build
                          ("1PBUNKIMOJI", "enso_lane_bunki", 8, 109),
                          ("FUKIDASHI", "don_1p_fukidashi", -30, -60),
@@ -527,9 +527,9 @@ def test_timeline_row_moved_with_the_lane_and_back(monkeypatch):
     root = [[(4, 0, 0, -1, 2), (4, 1, 1, -1, 4)],         # the row, something else
             [(2, base, base + 40, 3), (0, base + 20, base + 20, base + 20)]]
     b = _with_timeline(b, 2, [root])
-    monkeypatch.setitem(WS.TL_SHIFT, "row.swg", ((0,), -96, (2, 146.5)))
+    monkeypatch.setitem(WS.TL_SHIFT, "row.swg", ((0,), -26, (2, 146.5)))
     w = WS.widen_swg(b, "row.swg")
-    assert _mat(w, mo, 2)[2] == 50.5 and _mat(w, mo, 3)[2] == pytest.approx(-94.1)
+    assert _mat(w, mo, 2)[2] == 120.5 and _mat(w, mo, 3)[2] == pytest.approx(-24.1)
     assert _mat(w, mo, 4) == _mat(b, mo, 4)                 # another depth's
     assert WS.widen_swg(w, "row.swg") == w
     assert WS.widen_swg(w, "row.swg", on=False) == b        # 1.9 exactly again
@@ -581,3 +581,41 @@ def test_ground_enlarged_downwards_with_its_top_kept(monkeypatch):
     assert _mat(w, mo, 0) == pytest.approx((4 / 3, 4 / 3, -426.6667, -108), rel=1e-5)
     assert WS.widen_swg(w, "g.swg") == w
     assert WS.widen_swg(w, "g.swg", on=False) == b
+
+
+def test_drum_at_the_left_edge_by_an_earlier_build_moved_to_green():
+    recs = [("1PRE_N", "enso_lane", 104, 109),
+            ("1PBUNKIMOJI", "enso_lane_bunki", 104, 109),
+            ("FUKIDASHI", "don_1p_fukidashi", -30, -60),
+            ("BACHIO", "bachio", 416, 218)]
+    b = _parts_file(recs)
+    old = _parts_file([("1PRE_N", "enso_lane", 8, 109),
+                       ("1PBUNKIMOJI", "enso_lane_bunki", 210, 109),
+                       ("FUKIDASHI", "don_1p_fukidashi", -126, -60),
+                       ("BACHIO", "bachio", 416, 218)])
+    on = WS.move_parts(b)
+    assert WS.move_parts(old) == on
+    assert WS.move_parts(old, on=False) == b
+
+
+def test_timeline_row_at_an_earlier_builds_shift_moved_again(monkeypatch):
+    b, mo = _swg((640, 480), [(64, 32)], [(0, 0, 64, 32)],
+                 [(1, 1, -32, -16), (1, 1, 146.5, 225)])
+    b = _with_timeline(b, 1, [[[(4, 0, 0, -1, 1)]]])
+    monkeypatch.setitem(WS.TL_SHIFT, "row.swg", ((0,), -26, (1, 146.5)))
+    w = WS.widen_swg(b, "row.swg")
+    old = bytearray(b)
+    struct.pack_into("<f", old, mo + 64 + 48, 50.5)
+    assert WS.widen_swg(bytes(old), "row.swg") == w
+    assert WS.widen_swg(bytes(old), "row.swg", on=False) == b
+
+
+def test_drum_panel_stretched_to_the_left_edge():
+    b, mo = _swg((128, 128), [(128, 128), (128, 128)], [(1, 0, 128, 128), (0, 1, 128, 128)],
+                 [(1, 1, 1, 0), (1, 1, 0, 0)])
+    w = WS.widen_swg(b, "enso_1p_taiko.swg")
+    sx, _sy, tx, _ty = _mat(w, mo, 0)
+    assert tx == -70 and tx + sx * 119 == pytest.approx(120)   # bitmap column 119 stays at 120
+    assert _mat(w, mo, 1) == _mat(b, mo, 1)                 # the drum itself
+    assert WS.widen_swg(w, "enso_1p_taiko.swg") == w
+    assert WS.widen_swg(w, "enso_1p_taiko.swg", on=False) == b

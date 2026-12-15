@@ -125,8 +125,8 @@ def unpatch(dec: bytes, delta: int, log=print) -> bytes:
 #  the SWG layouts
 # --------------------------------------------------------------------------- #
 K = struct.unpack('<f', struct.pack('<f', 4 / 3))[0]   # background enlargement
-LANE_K = 1.37            # lane from x=6 (parts moved left) to past the 746.5 edge
-_OLD_LANE_K = (1.2,)     # what earlier builds used
+LANE_K = 1.24            # lane from x=76 (parts moved left) to past the 746.5 edge
+_OLD_LANE_K = (1.2, 1.37)  # what earlier builds used
 LANE_BITMAP = (544, 120)
 FILL_MAX = 16            # a bitmap this small, scaled up, is a flat fill
 
@@ -310,6 +310,12 @@ WIDEN = {'announce_new_song.swg': (24,)}
 # are reached. {layout: {bitmap: factor}}. The taiko field's sky (8 wide, x80
 # from x=288).
 STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}, 'result_simple.swg': {0: 3 / 2}}
+# The drum's panel (behind it and the score), stretched sideways with its right
+# edge kept so it reaches the 16:9 left edge, as PyTaikoGreen's score panel
+# does: drawn at x -37 (enso_parts), its 119 columns of opaque panel go from local
+# -70 to 120. {layout: (bitmap, stock tx, new tx, opaque right)}.
+PANEL = {'enso_1p_taiko.swg': (1, 1.0, -70.0, 120.0),
+         'enso_2p_taiko.swg': (1, 1.0, -70.0, 120.0)}
 # Ground along the bottom (the results' hill): enlarged K with its top edge
 # kept, so it only grows sideways and down past the screen.
 GROUND = {'result_simple.swg': (86,)}
@@ -324,7 +330,9 @@ ZOOM_BG = {'course_select.swg': {6: 13 / 8}}
 # lane: every matrix those depths of the root use is moved by dx (no other
 # depth uses them). (matrix, stock x) tells a moved file from a stock one.
 # The tutorial's lane, drum, hit mark and notes.
-TL_SHIFT = {'tutorial.swg': ((36, 37, 38, 43), -96, (4325, 146.5))}
+TL_SHIFT = {'tutorial.swg': ((36, 37, 38, 43), -26, (4325, 146.5))}
+# Shifts earlier builds used (the lane row went to the left edge)
+_OLD_SHIFTS = (-96,)
 # Full-width objects the root timeline places whose own shapes share a
 # matrix with small pictures: their placements are enlarged K about the
 # stage's centre instead. {layout: (depths, (matrix, stock x scale))}.
@@ -516,6 +524,17 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                 plan[mi] = (_f32(f), sy, _f32(tx * f), ty)
             elif not on and sx == _f32(f) and _undo(tx, f) is not None:
                 plan[mi] = (1.0, sy, _undo(tx, f), ty)
+    if name in PANEL:
+        bi, stx, ntx, right = PANEL[name]
+        nsx = _f32((right - ntx) / (right - stx))
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+            if any(s['mat'] == mi and s['bmp'] != bi for s in sh):
+                continue
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            if on and (sx, tx) == (1.0, stx):
+                plan[mi] = (nsx, sy, ntx, ty)
+            elif not on and (sx, tx) == (nsx, ntx):
+                plan[mi] = (1.0, sy, stx, ty)
     for bi in GROUND.get(name, ()):
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
             if any(s['mat'] == mi and s['bmp'] != bi for s in sh):
@@ -628,7 +647,10 @@ def _tl_shift_plan(b, h, name, on):
     if probe >= h['nmat']:
         return {}
     tx = _mvals(b, h, probe)[2]
-    if tx != (stock if on else _f32(stock + dx)):
+    now = next((d for d in (0, dx, *_OLD_SHIFTS)
+                if tx == (_f32(stock + d) if d else stock)), None)
+    want = dx if on else 0
+    if now is None or now == want:
         return {}
     mine, others = _root_depth_mats(b, depths)
     if not mine or probe not in mine or mine & others:
@@ -636,7 +658,10 @@ def _tl_shift_plan(b, h, name, on):
     plan = {}
     for mi in mine:
         sx, sy, tx, ty, *_ = _mvals(b, h, mi)
-        plan[mi] = (sx, sy, _f32(tx + dx) if on else _unshift(tx, dx), ty)
+        base = _unshift(tx, now) if now else tx
+        if base is None:
+            return {}
+        plan[mi] = (sx, sy, _f32(base + want) if want else base, ty)
     return plan
 
 
@@ -864,7 +889,8 @@ def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
 # the left edge, the soul gauge, score and song title to the right edge and
 # the dancers spread out.
 PARTS_NAME = 'enso_parts.bin'
-PARTS_LEFT = -96
+PARTS_LEFT = -26          # the hit mark to 120, as PyTaikoGreen has it
+_OLD_LEFTS = (-96,)       # earlier builds: the drum at the left edge
 PARTS_RIGHT = 106
 _LEFT_PARTS = ('enso_lane', 'onp_', 'syousetsu', 'enso_number', 'enso_taiko_',
                'enso_1p_taiko', 'enso_2p_taiko', 'enso_tab_', 'fullcombo',
@@ -896,7 +922,7 @@ def _parts(b: bytes):
     return out
 
 
-def _part_dx(p, v1: bool = False) -> int:
+def _part_dx(p, v1: bool = False, left: int = PARTS_LEFT) -> int:
     """How far part `p` moves from stock. `v1`: the first build's rules (it
     left the speech bubble in place and the branch text with the lane)."""
     if p['part'].startswith('ODORIKYARA'):          # dancers: spread by 4/3
@@ -905,24 +931,26 @@ def _part_dx(p, v1: bool = False) -> int:
         return 0                                     # full-screen animations
     if not v1:
         if p['swg'].endswith('_fukidashi'):
-            return PARTS_LEFT                        # Don's speech bubble, with him
+            return left                              # Don's speech bubble, with him
         if p['swg'].startswith('enso_lane_bunki'):
             return PARTS_RIGHT                       # branch text, at the lane's end
         if p['swg'].startswith('bachio'):
             return 0                                 # the big drum stays mid-right
     if p['swg'].startswith(_LEFT_PARTS):
-        return PARTS_LEFT
+        return left
     if p['swg'].startswith(_RIGHT_PARTS):
         return PARTS_RIGHT
     return 0
 
 
-def _parts_state(recs) -> bool:
+def _parts_state(recs):
+    """(widened, the lane row's shift then)."""
     lanes = {p['x'] for p in recs if p['swg'] == 'enso_lane'}
     if lanes == {_LANE_X}:
-        return False
-    if lanes == {_LANE_X + PARTS_LEFT}:
-        return True
+        return False, 0
+    for left in (PARTS_LEFT, *_OLD_LEFTS):
+        if lanes == {_LANE_X + left}:
+            return True, left
     raise WidescreenError(f'enso_parts.bin: lane at {sorted(lanes)}, not stock')
 
 
@@ -930,10 +958,10 @@ def _dancer_back(x: int) -> int:
     return round(320 + (x - 320) * 3 / 4)
 
 
-def _built_v1(recs) -> bool:
+def _built_v1(recs, left: int = PARTS_LEFT) -> bool:
     """Whether a widened enso_parts.bin was laid out by the first build."""
     return any(p['swg'].startswith('enso_lane_bunki')
-               and p['x'] == _LANE_X + PARTS_LEFT for p in recs)
+               and p['x'] == _LANE_X + left for p in recs)
 
 
 # The top (and 2P bottom) play backgrounds: 896-wide patterns that scroll
@@ -952,8 +980,8 @@ def move_parts(b: bytes, on: bool = True) -> bytes:
     """enso_parts.bin with the play-screen parts laid out for 16:9 (on), or
     back where they were (off). One laid out by an earlier build is redone."""
     recs = _parts(b)
-    wide = _parts_state(recs)
-    v1 = wide and _built_v1(recs)
+    wide, left = _parts_state(recs)
+    v1 = wide and _built_v1(recs, left)
     out = bytearray(b)
     for p in recs:
         x = p['x']
@@ -968,7 +996,7 @@ def move_parts(b: bytes, on: bool = True) -> bytes:
                 if p['part'].startswith('ODORIKYARA'):
                     x = _dancer_back(x)
                 else:
-                    x -= _part_dx(dict(p, x=x), v1)
+                    x -= _part_dx(dict(p, x=x), v1, left)
             if on:
                 x += _part_dx(dict(p, x=x))
         if x != p['x']:
