@@ -322,7 +322,8 @@ PANEL = {'enso_1p_taiko.swg': (1, 1.0, -70.0, 120.0),
          'enso_2p_taiko.swg': (1, 1.0, -70.0, 120.0)}
 # Ground along the bottom (the results' hill): enlarged K with its top edge
 # kept, so it only grows sideways and down past the screen.
-GROUND = {'result_simple.swg': (86,)}
+GROUND = {'result_simple.swg': (86,),
+          'course_select.swg': (14, 19)}   # Mt Fuji (661 wide at rest), its peak kept
 # Backgrounds under a camera that zooms out (to 0.854 on the difficulty
 # select): enlarged about their centre by more than K so they still reach the
 # 16:9 edges. {layout: {bitmap: factor}}; 13/8 is exact, so is the undo.
@@ -436,6 +437,9 @@ PARKED = {
     'course_select.swg': {3: (540.0, 106.0)},      # the timer's dark disc there
     'indicator_1P.swg': {28: (-122.0, -108.0)},     # 1P bar, top left
     'indicator_2P.swg': {29: (122.0, 108.0)},
+    'title_0.swg': {8: (-4.0, -102.0),             # 10th badge, bottom left
+                    98: (612.0, 106.0)},           # the icon row, bottom right
+    'title_attract.swg': {39: (-4.0, -102.0)},
 }
 
 
@@ -546,9 +550,10 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                 plan[mi] = (nsx, sy, ntx, ty)
             elif not on and (sx, tx) == (nsx, ntx):
                 plan[mi] = (1.0, sy, stx, ty)
-    for bi in GROUND.get(name, ()):
+    ground = GROUND.get(name, ())
+    for bi in ground:
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
-            if any(s['mat'] == mi and s['bmp'] != bi for s in sh):
+            if mi in plan or any(s['mat'] == mi and s['bmp'] not in ground for s in sh):
                 continue
             sx, sy, tx, ty = _mvals(b, h, mi)[:4]
             if on and (sx, sy) == (1.0, 1.0):
