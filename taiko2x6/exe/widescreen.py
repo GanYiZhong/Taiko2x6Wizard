@@ -312,7 +312,8 @@ WIDEN = {'announce_new_song.swg': (24,)}
 # off their centre: stretched sideways by their own factor so both 16:9 edges
 # are reached. {layout: {bitmap: factor}}. The taiko field's sky (8 wide, x80
 # from x=288).
-STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}, 'result_simple.swg': {0: 3 / 2}}
+STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}, 'result_simple.swg': {0: 3 / 2},
+             'title_attract.swg': {0: 3 / 2}}   # the bridge scene's sky
 # The drum's panel (behind it and the score), stretched sideways with its right
 # edge kept so it reaches the 16:9 left edge, as PyTaikoGreen's score panel
 # does: drawn at x -37 (enso_parts), its 119 columns of opaque panel go from local
