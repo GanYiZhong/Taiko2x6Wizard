@@ -309,7 +309,10 @@ WIDEN = {'announce_new_song.swg': (24,)}
 # off their centre: stretched sideways by their own factor so both 16:9 edges
 # are reached. {layout: {bitmap: factor}}. The taiko field's sky (8 wide, x80
 # from x=288).
-STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}}
+STRETCH_X = {'dance_bg_06.swg': {5: 3 / 2}, 'result_simple.swg': {0: 3 / 2}}
+# Ground along the bottom (the results' hill): enlarged K with its top edge
+# kept, so it only grows sideways and down past the screen.
+GROUND = {'result_simple.swg': (86,)}
 # Backgrounds under a camera that zooms out (to 0.854 on the difficulty
 # select): enlarged about their centre by more than K so they still reach the
 # 16:9 edges. {layout: {bitmap: factor}}; 13/8 is exact, so is the undo.
@@ -513,6 +516,15 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
                 plan[mi] = (_f32(f), sy, _f32(tx * f), ty)
             elif not on and sx == _f32(f) and _undo(tx, f) is not None:
                 plan[mi] = (1.0, sy, _undo(tx, f), ty)
+    for bi in GROUND.get(name, ()):
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+            if any(s['mat'] == mi and s['bmp'] != bi for s in sh):
+                continue
+            sx, sy, tx, ty = _mvals(b, h, mi)[:4]
+            if on and (sx, sy) == (1.0, 1.0):
+                plan[mi] = (_f32(K), _f32(K), _f32(tx * K), ty)
+            elif not on and (sx, sy) == (_f32(K), _f32(K)) and _undo(tx) is not None:
+                plan[mi] = (1.0, 1.0, _undo(tx), ty)
     for bi in BAR_LEFT.get(name, ()):
         for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
             bw = next(s['bw'] for s in sh if s['bmp'] == bi)

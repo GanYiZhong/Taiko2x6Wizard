@@ -572,3 +572,12 @@ def test_notes_slide_in_from_past_the_new_edge(monkeypatch):
     assert _mat(w, mo, 3) == _mat(b, mo, 3)                  # the root's placement
     assert WS.widen_swg(w, "notes.swg") == w
     assert WS.widen_swg(w, "notes.swg", on=False) == b
+
+
+def test_ground_enlarged_downwards_with_its_top_kept(monkeypatch):
+    b, mo = _swg((640, 480), [(640, 216)], [(0, 0, 640, 216)], [(1, 1, -320, -108)])
+    monkeypatch.setitem(WS.GROUND, "g.swg", (0,))
+    w = WS.widen_swg(b, "g.swg")
+    assert _mat(w, mo, 0) == pytest.approx((4 / 3, 4 / 3, -426.6667, -108), rel=1e-5)
+    assert WS.widen_swg(w, "g.swg") == w
+    assert WS.widen_swg(w, "g.swg", on=False) == b
