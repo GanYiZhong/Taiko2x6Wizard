@@ -174,13 +174,19 @@ def test_rainbow_spread_and_its_tiles_widened_mascot_not():
                   (1.5, 1.5, -188, 171)])                 # a timeline placement
     w = WS.widen_swg(b, "scene_change_rainbow.swg")
     h, sh = WS.shapes(w)
-    assert {s["bmp"]: s["w"] for s in sh} == pytest.approx({0: 176 * 4 / 3, 1: 256, 2: 296})
-    assert _mat(w, mo, 0) == pytest.approx((2, 2, -229.3333, -102), rel=1e-5)
+    # the width is how many texels are read: it stays, the matrix grows
+    assert {s["bmp"]: s["w"] for s in sh} == {0: 176, 1: 256, 2: 296}
+    assert _mat(w, mo, 0) == pytest.approx((8 / 3, 2, -229.3333, -102), rel=1e-5)
     assert _mat(w, mo, 1) == _mat(b, mo, 1)             # Don is not stretched
     assert _mat(w, mo, 2) == _mat(b, mo, 2)
     assert _mat(w, mo, 3) == pytest.approx((1.5, 1.5, -250.6667, 171), rel=1e-5)
     assert WS.widen_swg(w, "scene_change_rainbow.swg") == w
     assert WS.widen_swg(w, "scene_change_rainbow.swg", on=False) == b
+    old = bytearray(w)                       # an earlier build raised the width
+    struct.pack_into("<f", old, mo, 2.0)
+    struct.pack_into("<f", old, sh[0]["off"] + 28, WS._f32(176 * WS.K))
+    assert WS.widen_swg(bytes(old), "scene_change_rainbow.swg") == w
+    assert WS.widen_swg(bytes(old), "scene_change_rainbow.swg", on=False) == b
 
 
 def _with_timeline(b, nshapes, sprites):
@@ -652,3 +658,25 @@ def test_game_over_curtain_stripes_span_the_wide_screen():
     assert _mat(w, mo, 1) == _mat(b, mo, 1)
     assert WS.widen_swg(w, name) == w
     assert WS.widen_swg(w, name, on=False) == b
+
+
+def test_rainbow_lane_strip_spans_the_frame_where_the_play_screen_has_it():
+    name = "scene_change_rainbow.swg"
+    spec = WS.EXTEND[name][13]
+    assert spec.dx == WS.PARTS_LEFT
+    assert 0 - spec.pads[0] + spec.dx <= -106.5 and 640 + spec.pads[1] + spec.dx >= 746.5
+    bms = [(64, 64)] + [(8, 8)] * 12 + [(640, 128)] + [(8, 8)] * 15 + [(640, 128)]
+    b, mo = _swg((640, 480), bms, [(0, 13, 640, 128), (0, 29, 640, 128)],
+                 [(1, 1, -320, -64)])
+    w = WS._extend_swg(b, name, True)
+    assert _mat(w, mo, 0) == (1, 1, -320 - 96 - 26, -64)    # shared: moved once
+    assert {s["w"] for s in WS.shapes(w)[1]} == {896}
+    assert WS._extend_swg(w, name, True) == w
+    assert WS._extend_swg(w, name, False) == b
+
+
+def test_whole_picture_is_not_stretched_by_the_sky_rule_of_its_name():
+    b, mo = _swg((640, 480), [(640, 480)], [(0, 0, 640, 480)], [(1, 1, -320, -240)])
+    w = WS.widen_swg(b, "title_attract.swg")
+    sx, sy = _mat(w, mo, 0)[:2]
+    assert sx == sy == pytest.approx(4 / 3)

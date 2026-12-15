@@ -251,22 +251,29 @@ STRIP_H = 300            # a stage this low is a band of the enso screen
 
 # the rainbow scene changes: the whole animation is spread 4/3 sideways
 # about the centre (every placement in its timeline goes 4/3 as far out), and
-# its rainbow pieces (plain stripes with soft ends) are drawn 4/3 as wide;
+# its rainbow pieces (plain stripes with soft ends) are drawn 4/3 as wide, by
+# their matrix: a shape's width is how many texels are read, not how wide the
+# piece is drawn, so raising it only shows what lies beside the picture;
 # the Don, Katsu, plants and panels only move, they are not stretched.
 # {rainbow bitmap size: its stock matrix scale}
 RAINBOW = 'scene_change_rainbow'
-RAINBOW_TILES = ((176, 104), (168, 424))
+RAINBOW_TILES = {(176, 104): 2.0, (168, 424): _f32(0.9999847412109375)}
 
 
-def _rainbow_state(sh):
-    """(tile shapes, widened?) or (None, None) when it is neither state."""
+def _rainbow_state(b, h, sh):
+    """(tile shapes, state); state is 'stock', 'wide', or 'texels' for an
+    earlier build's (the pieces' width raised instead of their matrix), None
+    when it is none of them."""
     tiles = [s for s in sh if (s['bw'], s['bh']) in RAINBOW_TILES]
+
+    def all_are(w, k):
+        return all(s['w'] == _f32(s['bw'] * w) and _mvals(b, h, s['mat'])[0]
+                   == _f32(RAINBOW_TILES[s['bw'], s['bh']] * k) for s in tiles)
     if not tiles:
         return None, None
-    if all(s['w'] == s['bw'] for s in tiles):
-        return tiles, False
-    if all(s['w'] == _f32(s['bw'] * K) for s in tiles):
-        return tiles, True
+    for state, w, k in (('stock', 1, 1), ('wide', 1, K), ('texels', K, 1)):
+        if all_are(w, k):
+            return tiles, state
     return None, None
 
 
@@ -288,9 +295,10 @@ def _rainbow_plan(b, h, sh, on):
         sx, sy, tx, ty, *_ = _mvals(b, h, s['mat'])
         if (s['bw'], s['bh']) == (256, 256) and sx == _f32(K) and _undo(tx) is not None:
             plan[s['mat']] = (1.0, sy, _undo(tx), ty)
-    tiles, widened = _rainbow_state(sh)
+    tiles, state = _rainbow_state(b, h, sh)
     if tiles is None:
         return plan
+    widened = state != 'stock'
     roots = _rainbow_roots(b)
     if widened:
         # an earlier build spread the root placement too, moving the whole
@@ -301,9 +309,9 @@ def _rainbow_plan(b, h, sh, on):
             u = _undo(tx)
             if u is not None and u != tx and _digits(u) < _digits(tx):
                 plan[i] = (sx, sy, u, ty)
-    if widened == on:
+    if state == ('wide' if on else 'stock'):
         return plan
-    tile_mats = {s['mat'] for s in tiles}
+    tile_mats = {s['mat']: RAINBOW_TILES[s['bw'], s['bh']] for s in tiles}
     if any(s['mat'] in tile_mats and s not in tiles for s in sh):
         return plan                       # a tile matrix shared with a picture
     shape_mats = {s['mat'] for s in sh}
@@ -311,21 +319,21 @@ def _rainbow_plan(b, h, sh, on):
         if i in shape_mats and i not in tile_mats or i in roots:
             continue                      # a picture's own offset, the root: kept
         sx, sy, tx, ty, *_ = _mvals(b, h, i)
-        ntx = _f32(tx * K) if on else _undo(tx)
+        if i in tile_mats:
+            sx = _f32(tile_mats[i] * (K if on else 1))
+        ntx = tx if on and widened else _f32(tx * K) if on else _undo(tx)
         if ntx is None:
             raise WidescreenError(f'rainbow matrix {i} cannot be put back')
         plan[i] = (sx, sy, ntx, ty)
     return plan
 
 
-def _rainbow_shapes(out: bytearray, on: bool) -> None:
-    """The rainbow pieces' own width, 4/3 (on) or the bitmap's (off)."""
-    _h, sh = shapes(bytes(out))
-    tiles, widened = _rainbow_state(sh)
-    if tiles is None or widened == on:
-        return
-    for s in tiles:
-        struct.pack_into('<f', out, s['off'] + 28, _f32(s['bw'] * K) if on else s['bw'])
+def _rainbow_shapes(out: bytearray) -> None:
+    """The rainbow pieces read their own bitmap's width (an earlier build
+    had raised it)."""
+    for s in shapes(bytes(out))[1]:
+        if (s['bw'], s['bh']) in RAINBOW_TILES and s['w'] == _f32(s['bw'] * K):
+            struct.pack_into('<f', out, s['off'] + 28, s['bw'])
 
 
 # Pictures that do not fill the screen but are enlarged like a background
@@ -565,7 +573,8 @@ def _plan(b: bytes, name: str, on: bool, flat=None):
     if name in TL_SHIFT:
         plan.update(_tl_shift_plan(b, h, name, on))
     for bi, f in STRETCH_X.get(name, {}).items():
-        for mi in {s['mat'] for s in sh if s['bmp'] == bi}:
+        # (another layout of the same name has a whole picture there instead)
+        for mi in {s['mat'] for s in sh if s['bmp'] == bi and s['bw'] < h['res'][0]}:
             sx, sy, tx, ty = _mvals(b, h, mi)[:4]
             if on and sx == 1.0:
                 plan[mi] = (_f32(f), sy, _f32(tx * f), ty)
@@ -736,7 +745,7 @@ def widen_swg(b: bytes, name: str, on: bool = True, flat=None) -> bytes:
         struct.pack_into('<f', out, o + 20, sy)
         struct.pack_into('<2f', out, o + 48, tx, ty)
     if name.startswith(RAINBOW):
-        _rainbow_shapes(out, on)
+        _rainbow_shapes(out)
     return bytes(out)
 
 
@@ -785,25 +794,28 @@ _EXT_PAD = (EXTEND_W - 640) // 2
 
 class Ext(tuple):
     """One picture carried on sideways: stock width, stock height, height
-    kept, stock TIM2 image type, columns added at each side, the period its
+    kept, stock TIM2 image type, columns added at each side (one number, or
+    left and right), the period its
     side columns repeat with (one, or left and right), how many edge
     columns (an outline) are replaced by that repeat too, and whether an
-    8-bit picture made 4-bit is dithered (for gradients)."""
+    8-bit picture made 4-bit is dithered (for gradients), and how far the
+    picture is moved sideways."""
     __slots__ = ()
 
     def __new__(cls, w, h, kept_h, itype, pad=_EXT_PAD, period=3, inset=0,
-                dither=False):
-        return tuple.__new__(cls, (w, h, kept_h, itype, pad, period, inset, dither))
+                dither=False, dx=0):
+        return tuple.__new__(cls, (w, h, kept_h, itype, pad, period, inset, dither, dx))
 
     w = property(lambda s: s[0])
     h = property(lambda s: s[1])
     kept_h = property(lambda s: s[2])
     itype = property(lambda s: s[3])
-    pad = property(lambda s: s[4])
+    pads = property(lambda s: s[4] if isinstance(s[4], tuple) else (s[4],) * 2)
     period = property(lambda s: s[5])
     inset = property(lambda s: s[6])
     dither = property(lambda s: s[7])
-    wide = property(lambda s: s[0] + 2 * s[4])
+    dx = property(lambda s: s[8])
+    wide = property(lambda s: s[0] + sum(s.pads))
 
 
 # The music ranking (attract) town is three 480-wide strips shown 4/3 as big:
@@ -818,7 +830,11 @@ EXTEND = {'player_entry.swg': {1: Ext(640, 192, 152, 4), 3: Ext(640, 64, 64, 5)}
           # the same town at dusk, with gradients: dithered
           'attract_kenri.swg': {3: Ext(480, 192, 192, 5, 80, 3, 8, True),
                                 4: Ext(480, 152, 152, 5, 80, 91, 4, True),
-                                5: Ext(480, 272, 272, 5, 80, (40, 3), 6, True)}}
+                                5: Ext(480, 272, 272, 5, 80, (40, 3), 6, True)},
+          # the lane shown on the rainbow, 1P's and 2P's: as wide as the frame
+          # and where the play screen then has it (PARTS_LEFT)
+          'scene_change_rainbow.swg': {bi: Ext(640, 128, 128, 5, (96, 160), 1, 0, False, -26)
+                                       for bi in (13, 29)}}
 
 
 _EXTENDED_NUTS = {f'{n[:-4]}_{bi:05d}.nut' for n, spec in EXTEND.items() for bi in spec}
@@ -865,7 +881,7 @@ def _ext_cols(sp: Ext) -> list:
     pl, pr = sp.period if isinstance(sp.period, tuple) else (sp.period,) * 2
     lo, hi = i, w - i - pr                      # the first column of each repeat
     return [lo + (x - lo) % pl if x < lo else hi + (x - hi) % pr if x >= w - i else x
-            for x in range(-sp.pad, w + sp.pad)]
+            for x in range(-sp.pads[0], w + sp.pads[1])]
 
 
 def extend_nut(nut: bytes, keep: Ext, on: bool = True) -> bytes:
@@ -899,7 +915,7 @@ def extend_nut(nut: bytes, keep: Ext, on: bool = True) -> bytes:
         return _tim_build(nut, idx[:sp.kept_h, _ext_cols(sp)], clut, itype)
     if w != sp.wide:
         return nut
-    idx = idx[:, sp.pad:sp.pad + sp.w]
+    idx = idx[:, sp.pads[0]:sp.pads[0] + sp.w]
     if sp.h > idx.shape[0]:
         idx = np.vstack([idx] + [idx[-1:]] * (sp.h - idx.shape[0]))
     if sp.itype == 5 and lay['image_type'] == 4:
@@ -916,6 +932,7 @@ def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
     if not spec or h is None:
         return b
     out = bytearray(b)
+    moved = set()                         # two pictures may share a matrix
     for bi, sp in spec.items():
         sp = Ext(*sp)
         if bi >= h['nbmp']:
@@ -931,10 +948,20 @@ def _extend_swg(b: bytes, name: str, on: bool) -> bytes:
             if s['bmp'] == bi:
                 struct.pack_into('<2f', out, s['off'] + 28, nw, nh)
                 mats.add(s['mat'])
-        for mi in mats:
+        for mi in mats - moved:
             o = _mat_off(h, mi) + 48
             tx = struct.unpack_from('<f', out, o)[0]
-            struct.pack_into('<f', out, o, tx - sp.pad if on else tx + sp.pad)
+            d = sp.dx - sp.pads[0]
+            struct.pack_into('<f', out, o, tx + d if on else tx - d)
+        moved |= mats
+        # what is drawn over the picture (the lane's hit mark) moves with it
+        grps = {s['grp'] for s in sh if s['bmp'] == bi}
+        over = {s['mat'] for s in sh if s['grp'] in grps and s['bmp'] not in spec}
+        for mi in (over if sp.dx else set()) - moved:
+            o = _mat_off(h, mi) + 48
+            tx = struct.unpack_from('<f', out, o)[0]
+            struct.pack_into('<f', out, o, tx + sp.dx if on else tx - sp.dx)
+            moved.add(mi)
     return bytes(out)
 
 
