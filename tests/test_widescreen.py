@@ -482,12 +482,30 @@ def test_announce_sky_strip_widened_sideways_about_its_centre():
 def test_mask_quads_cover_the_wide_screen():
     stock = _exe()
     on = WS.patch(stock, T.DELTA, **QUIET)
-    for va in (0x0021C734, 0x0021C818):                # x from $v1 (-106.5)
-        assert struct.unpack_from("<I", on, va - T.DELTA)[0] == 0xAFA30010
-    for va in (0x003A54C8, 0x003A54D8):                # width 853
-        assert struct.unpack_from("<f", on, va - T.DELTA)[0] == 853.0
+    w = lambda d, va: struct.unpack_from("<I", d, va - T.DELTA)[0]  # noqa: E731
+    f = lambda d, va: struct.unpack_from("<f", d, va - T.DELTA)[0]  # noqa: E731
+    assert f(on, 0x003A54B8) * 8 == 853.0                 # the mask clear's width
+    for base in (0x0021C6E8, 0x0021C7CC):                # copy aside / back
+        assert w(on, base + 0x08) == 0xAFA30000            # position x from $v1
+        assert w(on, base + 0x04) == 0x3C03C2D5            # $v1 = -106.5
+    mult = struct.unpack("<f", struct.pack("<I", 0x3FAA999A))[0]
+    assert 640 * mult == pytest.approx(853, abs=0.01)
+    assert f(on, 0x003A54C8) == 640.0 and f(on, 0x003A54D8) == 640.0   # uv kept
     assert WS.patch(on, T.DELTA, **QUIET) == on
     assert WS.unpatch(on, T.DELTA, **QUIET) == stock
+
+
+def test_mask_quads_of_the_earlier_build_are_redone():
+    stock = _exe()
+    old = bytearray(stock)
+    for va, word in [(0x0021C708, 0x3C03C2D5), (0x0021C710, 0x25ED0004),
+                     (0x0021C734, 0xAFA30010), (0x003A54C8, 0x44554000),
+                     (0x0021C7EC, 0x3C03C2D5), (0x0021C7F4, 0x25ED0004),
+                     (0x0021C818, 0xAFA30010), (0x003A54D8, 0x44554000)]:
+        struct.pack_into("<I", old, va - T.DELTA, word)
+    old = bytes(old)
+    assert WS.patch(old, T.DELTA, **QUIET) == WS.patch(stock, T.DELTA, **QUIET)
+    assert WS.unpatch(old, T.DELTA, **QUIET) == stock
 
 
 def test_song_title_bar_reaches_the_left_edge_right_end_kept():

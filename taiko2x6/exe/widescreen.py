@@ -47,21 +47,47 @@ _CODE = {  # va: (stock word, widescreen word)
     # away, 688 being 640 plus half a note: past the new right edge instead
     0x003A6268: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
     0x003A6274: (0x442C0000, 0x44480000),  # 688.0 -> 800.0
-    # sub_21C6B8 / sub_21C7A8 (swg::NURenderer's mask begin and end): a
-    # full-screen quad at x 0.5 w 640 (uv 0..1) that sets up and clears the
-    # mask; left at 4:3 the masked wipes (the rainbow scene change) show what
-    # is outside it past the old edges. x -> LEFT, w -> 853.
-    0x0021C708: (0x3C0D003A, 0x3C03C2D5),  # lui $t5,0x3A      -> lui $v1,0xC2D5
+    # swg::NURenderer's full-screen quads for masked layers (the rainbow scene
+    # change). Each fills a struct on the stack: position (+0, always 0), a
+    # uv rectangle (+0x10..+0x1C) and a size multiplier (+0x20, +0x24); the
+    # quad is uv size x multiplier wide, from the position. Left at 4:3 they
+    # covered x 0..640 only, so the mask was never cleared past the old edges.
+    # sub_21C5C8, the mask clear (uv 8 wide x 80): position LEFT, x80 -> x106.625
+    0x0021C5EC: (0x3C0E003A, 0x3C03C2D5),  # lui $t6,0x3A      -> lui $v1,0xC2D5
+    0x0021C5F4: (0x25CE54B8, 0x25CE0004),  # addiu $t6,0x54B8  -> addiu $t6,$t6,4
+    0x0021C604: (0x3C0E003A, 0xAFA30000),  # lui $t6,0x3A      -> sw $v1,0($sp)
+    0x0021C60C: (0x25CE54BC, 0x25CE0004),  # addiu $t6,0x54BC  -> addiu $t6,$t6,4
+    0x003A54B8: (0x42A00000, 0x42D54000),  # 80.0 -> 106.625 (8 x 106.625 = 853)
+    # sub_21C6B8 / sub_21C7A8, the screen copied aside and back (uv 0.5..640
+    # of the frame): position LEFT, multiplier 1 -> 853/640
+    0x0021C6E8: (0x3C0E003A, 0x3C0F003A),  # lui $t6,0x3A      -> lui $t7,0x3A
+    0x0021C6EC: (0xAFA00000, 0x3C03C2D5),  # sw $zero,0($sp)   -> lui $v1,0xC2D5
+    0x0021C6F0: (0x3C0F003A, 0xAFA30000),  # lui $t7,0x3A      -> sw $v1,0($sp)
+    0x0021C6F8: (0x25CE54C4, 0x25EE54C4),  # addiu $t6,$t6,..  -> addiu $t6,$t7,..
+    0x0021C708: (0x3C0D003A, 0x3C023FAA),  # lui $t5,0x3A      -> lui $v0,0x3FAA
     0x0021C710: (0x25AD54CC, 0x25ED0004),  # addiu $t5,0x54CC  -> addiu $t5,$t7,4
-    0x0021C734: (0xE7A20010, 0xAFA30010),  # swc1 $f2,0x10($sp) -> sw $v1,0x10($sp)
-    0x003A54C8: (0x44200000, 0x44554000),  # its width 640.0   -> 853.0
-    0x0021C7EC: (0x3C0D003A, 0x3C03C2D5),
+    0x0021C738: (0xE7B40020, 0x3442999A),  # swc1 $f20,0x20($sp) -> ori $v0,0x999A
+    0x0021C740: (0xAFA00028, 0xAFA20020),  # sw $zero,0x28($sp) -> sw $v0,0x20($sp)
+    0x0021C744: (0xAFA0002C, 0xFFA00028),  # sw $zero,0x2C($sp) -> sd $zero,0x28($sp)
+    0x0021C7CC: (0x3C0E003A, 0x3C0F003A),
+    0x0021C7D0: (0xAFA00000, 0x3C03C2D5),
+    0x0021C7D4: (0x3C0F003A, 0xAFA30000),
+    0x0021C7DC: (0x25CE54D4, 0x25EE54D4),
+    0x0021C7EC: (0x3C0D003A, 0x3C023FAA),
     0x0021C7F4: (0x25AD54DC, 0x25ED0004),
+    0x0021C81C: (0xE7B40020, 0x3442999A),
+    0x0021C824: (0xAFA00028, 0xAFA20020),
+    0x0021C828: (0xAFA0002C, 0xFFA00028),
+}
+# Words an earlier build changed by mistake; both ways put the stock word back.
+_RETIRED = {  # va: (stock word, the earlier build's word)
+    0x0021C734: (0xE7A20010, 0xAFA30010),  # uv x0 moved instead of the quad
+    0x003A54C8: (0x44200000, 0x44554000),  # uv width 853
     0x0021C818: (0xE7A20010, 0xAFA30010),
     0x003A54D8: (0x44200000, 0x44554000),
 }
-# Words an earlier build changed by mistake; both ways put the stock word back.
-_RETIRED = {}  # va: (stock word, the earlier build's word)
+# Words of an earlier build at addresses still patched: accepted, overwritten.
+_EARLIER = {0x0021C708: 0x3C03C2D5, 0x0021C7EC: 0x3C03C2D5}
 _RIGHT_VA = 0x003A5420                      # 640.0, the projection's right edge
 _ASPECT_VAS = (0x003A63A4, 0x003A7D14, 0x003A640C)   # 3D aspect, 4/3
 _F640 = struct.pack('<f', 640.0)
@@ -85,7 +111,7 @@ def is_on(dec: bytes, delta: int) -> bool:
 
 def _check(dec, delta):
     for va, (old, new) in list(_CODE.items()) + list(_RETIRED.items()):
-        if _word(dec, va, delta) not in (old, new):
+        if _word(dec, va, delta) not in (old, new, _EARLIER.get(va, old)):
             raise WidescreenError(f'{va:08X}: unexpected code '
                                   f'{_word(dec, va, delta):08X}; not this taiko')
     if dec[_RIGHT_VA - delta:_RIGHT_VA - delta + 4] not in (_F640, _FRIGHT):
